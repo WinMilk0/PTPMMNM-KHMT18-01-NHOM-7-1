@@ -17,6 +17,12 @@
                 @if (auth()->user()->hasRole('streamer', 'admin'))
                     <a href="{{ route('streams.create') }}">Tạo phòng</a>
                 @endif
+                @if (auth()->user()->hasRole('moderator', 'admin'))
+                    <a href="{{ route('moderation.index') }}">Kiểm duyệt</a>
+                @endif
+                @if (auth()->user()->hasRole('admin'))
+                    <a href="{{ route('admin.statistics') }}">Thống kê</a>
+                @endif
                 <span class="nav-user">{{ auth()->user()->name }} · {{ auth()->user()->role }}</span>
                 <form method="POST" action="{{ route('logout') }}" class="inline-form">
                     @csrf

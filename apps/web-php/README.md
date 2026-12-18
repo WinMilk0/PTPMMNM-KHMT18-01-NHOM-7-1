@@ -25,8 +25,7 @@ credentials and keep `.env` out of source control.
 
 3. Edit `.env` with the provider's host, database, username, password, and
    `DB_SSLMODE=require`. Keep `AI_SERVICE_URL=http://127.0.0.1:8001` for the
-   local FastAPI service. `EXTERNAL_API_KEY_HASH` is reserved for the external
-   API workstream; do not put a raw key there.
+   local FastAPI service.
 4. Install dependencies, generate the app key, run the schema and sample data:
 
    ```powershell
@@ -61,7 +60,18 @@ deploying. Public demo media URLs are used for the seed streams.
 - `ModerationClientInterface` is bound to `HttpModerationClient`, which calls
   `POST /v1/moderate` on the FastAPI service. Transport and invalid-response
   failures fail closed to `pending_review`/`fallback_pending`.
-- Manual approve/hide/restore actions are recorded in `moderation_logs`.
+- Filterable moderation queue at `/moderation`, with comment action history
+  and audit logs for approve/hide/restore actions.
+- Admin-only statistics at `/admin/statistics`.
+- External comment API at `POST /api/v1/external/comments`; it authenticates
+  against active `api_clients` using SHA-256 key hashes and requires an
+  `Idempotency-Key` header. See [the shared contract](../../docs/CONTRACT.md)
+  and [`../external-client/README.md`](../external-client/README.md).
+
+To provision an external API client, generate a random key in a trusted
+environment, insert only `hash('sha256', $rawKey)` into `api_clients.key_hash`,
+and deliver the raw key to the caller once using a secret manager. Never put
+the raw key in `.env`, source control, or frontend code.
 
 For production, configure HTTPS, secure cookies, a secret application key,
 managed database backups, rate limits, monitoring, and non-demo credentials.

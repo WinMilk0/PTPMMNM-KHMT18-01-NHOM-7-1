@@ -23,21 +23,23 @@ class ModerationController extends Controller
         $validated = $request->validate([
             'reason' => ['nullable', 'string', 'max:1000'],
         ]);
-        $oldStatus = $comment->status;
+        DB::transaction(function () use ($comment, $request, $action, $nextStatus, $validated): void {
+            $lockedComment = Comment::query()->lockForUpdate()->findOrFail($comment->id);
+            $oldStatus = $lockedComment->status;
+            $oldReason = $lockedComment->moderationLogs()->orderByDesc('id')->value('new_reason');
 
-        DB::transaction(function () use ($comment, $request, $action, $nextStatus, $oldStatus, $validated): void {
-            $comment->update([
+            $lockedComment->update([
                 'status' => $nextStatus,
                 'moderation_source' => 'manual',
             ]);
 
             ModerationLog::create([
-                'comment_id' => $comment->id,
+                'comment_id' => $lockedComment->id,
                 'actor_id' => $request->user()->id,
                 'action' => $action,
                 'old_status' => $oldStatus,
                 'new_status' => $nextStatus,
-                'old_reason' => null,
+                'old_reason' => $oldReason,
                 'new_reason' => $validated['reason'] ?? null,
             ]);
         });

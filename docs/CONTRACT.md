@@ -38,9 +38,9 @@ responses, timeouts, or unavailable AI service must not publish a comment
 without a decision: the web application stores it as `pending_review` with
 `moderation_source=fallback_pending`.
 
-The Laravel `ModerationClientInterface` is the integration seam. The current
-`MockModerationClient` implements that interface; a future HTTP client should
-preserve the request and response shape above.
+The Laravel `ModerationClientInterface` is the integration seam. Laravel uses
+`HttpModerationClient`; transport failures and invalid responses are held for
+manual review with `moderation_source=fallback_pending`.
 
 ## PostgreSQL tables
 
@@ -58,8 +58,44 @@ as status updates. `hidden` comments are never part of the public feed.
 
 ## External comment API
 
-External integrations authenticate with `X-API-Key`. The supplied key is
-compared against a server-side hash and must belong to an active `api_clients`
-record. Each comment write must include a unique `Idempotency-Key` header;
-retries with the same key return the original comment rather than creating a
-duplicate. Never store or log the raw API key.
+`POST /api/v1/external/comments` accepts JSON:
+
+```json
+{
+  "stream_id": 12,
+  "author_name": "External viewer",
+  "body": "Hello from an external integration"
+}
+```
+
+External integrations authenticate with `X-API-Key`. The SHA-256 hash of the
+supplied key must match an active `api_clients.key_hash` record. Each comment
+write must include a unique `Idempotency-Key` header; retries with the same key
+and content return the original comment rather than creating a duplicate.
+Reusing a key with different content returns HTTP 409. Successful responses
+contain `comment` (`id`, `stream_id`, `author_name`, `body`, `status`,
+`created_at`) and a `duplicate` boolean. Invalid authentication returns 401,
+validation errors return 422, and AI outages fail closed to
+`pending_review`/`fallback_pending`. Never store or log the raw API key.
+
+Generate a random API key outside the application and store only its hash:
+
+```php
+$rawKey = bin2hex(random_bytes(32));
+App\Models\ApiClient::create([
+    'name' => 'Integration name',
+    'key_hash' => hash('sha256', $rawKey),
+    'is_active' => true,
+]);
+```
+
+Deliver `$rawKey` to the integration through a secret manager; it cannot be
+retrieved from the database later.
+
+## Moderation and audit
+
+The authenticated moderation queue is `/moderation`. Filters are
+`stream_id`, `status`, `from`, and `to`; pagination preserves the active
+filters. Approve, hide, and restore actions append `moderation_logs` records,
+including the previous and new statuses and reasons. Admin-only statistics
+are available at `/admin/statistics`.

@@ -23,10 +23,6 @@ return [
         'timeout' => (int) env('AI_SERVICE_TIMEOUT', 3),
     ],
 
-    'external_api' => [
-        'key_hash' => env('EXTERNAL_API_KEY_HASH'),
-    ],
-
     'resend' => [
         'key' => env('RESEND_API_KEY'),
     ],

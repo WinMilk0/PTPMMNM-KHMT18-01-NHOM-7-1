@@ -4,6 +4,7 @@ namespace Tests\Feature;
 
 use App\Contracts\ModerationClientInterface;
 use App\DTO\ModerationDecision;
+use App\Models\ApiClient;
 use App\Models\Comment;
 use App\Models\Stream;
 use App\Models\User;
@@ -138,11 +139,22 @@ class CorePlatformTest extends TestCase
             ->patch(route('moderation.comments.update', [$comment, 'hide']))
             ->assertRedirect();
         $this->assertDatabaseHas('comments', ['id' => $comment->id, 'status' => 'hidden']);
+        $this->assertDatabaseHas('moderation_logs', [
+            'comment_id' => $comment->id,
+            'action' => 'hide',
+            'old_reason' => 'Reviewed',
+        ]);
 
         $this->actingAs($moderator)
             ->patch(route('moderation.comments.update', [$comment, 'restore']))
             ->assertRedirect();
         $this->assertDatabaseHas('comments', ['id' => $comment->id, 'status' => 'published']);
+        $this->assertDatabaseHas('moderation_logs', [
+            'comment_id' => $comment->id,
+            'action' => 'restore',
+            'old_status' => 'hidden',
+            'new_status' => 'published',
+        ]);
         $this->assertDatabaseCount('moderation_logs', 3);
     }
 
@@ -225,6 +237,131 @@ class CorePlatformTest extends TestCase
             'status' => 'pending_review',
             'moderation_source' => 'fallback_pending',
         ]);
+    }
+
+    public function test_external_api_authenticates_moderates_and_returns_idempotent_retries(): void
+    {
+        ApiClient::create([
+            'name' => 'Partner',
+            'key_hash' => hash('sha256', 'secret-external-key'),
+            'is_active' => true,
+        ]);
+        Http::fake([
+            'http://127.0.0.1:8001/v1/moderate' => Http::response([
+                'status' => 'published',
+                'spam_score' => 0.05,
+                'reason' => null,
+            ]),
+        ]);
+        $streamer = User::factory()->create(['role' => 'streamer']);
+        $stream = $this->stream($streamer);
+        $payload = [
+            'stream_id' => $stream->id,
+            'author_name' => 'Partner site',
+            'body' => 'A comment from an external site',
+        ];
+
+        $this->withHeader('X-API-Key', 'secret-external-key')
+            ->withHeader('Idempotency-Key', 'external-key-1')
+            ->postJson(route('api.v1.external.comments.store'), $payload)
+            ->assertCreated()
+            ->assertJsonPath('comment.status', 'published')
+            ->assertJsonPath('duplicate', false);
+
+        $this->withHeader('X-API-Key', 'secret-external-key')
+            ->withHeader('Idempotency-Key', 'external-key-1')
+            ->postJson(route('api.v1.external.comments.store'), $payload)
+            ->assertOk()
+            ->assertJsonPath('duplicate', true);
+
+        $this->withHeader('X-API-Key', 'secret-external-key')
+            ->withHeader('Idempotency-Key', 'external-key-1')
+            ->postJson(route('api.v1.external.comments.store'), [...$payload, 'body' => 'Changed content'])
+            ->assertConflict();
+
+        Http::assertSentCount(1);
+        $this->assertDatabaseCount('comments', 1);
+        $this->assertDatabaseHas('comments', [
+            'idempotency_key' => 'external-key-1',
+            'user_id' => null,
+            'external_author_name' => 'Partner site',
+            'moderation_source' => 'ai',
+        ]);
+    }
+
+    public function test_external_api_rejects_missing_or_inactive_api_keys(): void
+    {
+        ApiClient::create([
+            'name' => 'Inactive partner',
+            'key_hash' => hash('sha256', 'inactive-key'),
+            'is_active' => false,
+        ]);
+
+        $this->postJson(route('api.v1.external.comments.store'), [])
+            ->assertUnauthorized();
+
+        $this->withHeader('X-API-Key', 'inactive-key')
+            ->postJson(route('api.v1.external.comments.store'), [])
+            ->assertUnauthorized();
+
+        $this->assertDatabaseCount('comments', 0);
+    }
+
+    public function test_moderation_queue_filters_comments_and_is_role_restricted(): void
+    {
+        $streamer = User::factory()->create(['role' => 'streamer']);
+        $stream = $this->stream($streamer);
+        $otherStream = $this->stream($streamer);
+        $oldComment = Comment::create([
+            'stream_id' => $stream->id,
+            'body' => 'Old pending comment',
+            'status' => 'pending_review',
+            'moderation_source' => 'fallback_pending',
+            'idempotency_key' => 'old-pending',
+        ]);
+        $oldComment->forceFill(['created_at' => now()->subDay()])->save();
+        Comment::create([
+            'stream_id' => $stream->id,
+            'body' => 'Filtered pending comment',
+            'status' => 'pending_review',
+            'moderation_source' => 'fallback_pending',
+            'idempotency_key' => 'filtered-pending',
+        ]);
+        Comment::create([
+            'stream_id' => $otherStream->id,
+            'body' => 'Comment outside filter',
+            'status' => 'hidden',
+            'moderation_source' => 'manual',
+            'idempotency_key' => 'filtered-hidden',
+        ]);
+
+        $this->actingAs(User::factory()->create(['role' => 'viewer']))
+            ->get(route('moderation.index'))
+            ->assertForbidden();
+
+        $this->actingAs(User::factory()->create(['role' => 'moderator']))
+            ->get(route('moderation.index', [
+                'stream_id' => $stream->id,
+                'status' => 'pending_review',
+                'from' => today()->toDateString(),
+                'to' => today()->toDateString(),
+            ]))
+            ->assertOk()
+            ->assertSee('Filtered pending comment')
+            ->assertDontSee('Old pending comment')
+            ->assertDontSee('Comment outside filter');
+    }
+
+    public function test_admin_statistics_are_not_available_to_moderators(): void
+    {
+        $this->actingAs(User::factory()->create(['role' => 'moderator']))
+            ->get(route('admin.statistics'))
+            ->assertForbidden();
+
+        $this->actingAs(User::factory()->create(['role' => 'admin']))
+            ->get(route('admin.statistics'))
+            ->assertOk()
+            ->assertSee('Thống kê kiểm duyệt');
     }
 
     public function test_published_comment_text_is_escaped_in_the_blade_feed(): void
