@@ -1,0 +1,70 @@
+# Laravel core platform
+
+Laravel 12, PHP 8.2+, and PostgreSQL are the supported baseline. The database
+connection uses PostgreSQL `sslmode=require`; use Neon/Supabase connection
+credentials and keep `.env` out of source control.
+
+## Setup on Windows PowerShell
+
+1. Install PHP 8.2+, Composer, and PostgreSQL client tools. Ensure PHP has
+   `pdo_pgsql`, `openssl`, `mbstring`, and `fileinfo` enabled. Enable
+   `pdo_sqlite` as well if you plan to run the automated test suite.
+2. Create a database on Neon/Supabase (or another PostgreSQL provider), then
+   copy this app's environment template:
+
+   ```powershell
+   cd apps/web-php
+   Copy-Item .env.example .env -Force
+   ```
+
+   For a local PostgreSQL instance, create the database before migrating:
+
+   ```powershell
+   psql -U postgres -c "CREATE DATABASE livestream_moderation;"
+   ```
+
+3. Edit `.env` with the provider's host, database, username, password, and
+   `DB_SSLMODE=require`. Keep the AI URL at its placeholder until the FastAPI
+   service is ready. `EXTERNAL_API_KEY_HASH` is reserved for the external API
+   workstream; do not put a raw key there.
+4. Install dependencies, generate the app key, run the schema and sample data:
+
+   ```powershell
+   composer install --no-interaction
+   php artisan key:generate
+   php artisan migrate --seed
+   ```
+
+5. Start the development server:
+
+   ```powershell
+   php artisan serve
+   ```
+
+   Open `http://127.0.0.1:8000`.
+
+The four seeded users (`admin@example.com`, `moderator@example.com`,
+`streamer@example.com`, `viewer@example.com`) all use the development-only
+password `Password123!`. Change these credentials or remove sample users before
+deploying. Public demo media URLs are used for the seed streams.
+
+## Included behavior
+
+- Register/login/logout with session regeneration, CSRF, login throttling, and
+  viewer-only self-registration.
+- Role policies: admins bypass policies, moderators review comments, and
+  streamers create/edit their own rooms including spam threshold.
+- Public room pages with MP4/HLS video sources, escaped Blade comments, private
+  pending-review notices for their author, and 4-second cursor polling.
+- Idempotent authenticated comment submission with a generated
+  `Idempotency-Key`; whitespace-only bodies are rejected.
+- `ModerationClientInterface` is bound to `MockModerationClient`; failures fail
+  closed to `pending_review`/`fallback_pending`.
+- Manual approve/hide/restore actions are recorded in `moderation_logs`.
+
+For production, configure HTTPS, secure cookies, a secret application key,
+managed database backups, rate limits, monitoring, and non-demo credentials.
+The app's seed accounts/password and third-party media sources are for local
+development only.
+
+Run the automated feature tests with `php artisan test`.

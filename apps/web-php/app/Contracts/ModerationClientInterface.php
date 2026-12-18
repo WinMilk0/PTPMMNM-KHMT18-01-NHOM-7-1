@@ -1,0 +1,13 @@
+<?php
+
+namespace App\Contracts;
+
+use App\DTO\ModerationDecision;
+
+interface ModerationClientInterface
+{
+    /**
+     * @param  array{comment_id: int, stream_id: int, author_id: ?int, text: string, threshold: float, recent_hashes: list<string>}  $payload
+     */
+    public function moderate(array $payload): ModerationDecision;
+}

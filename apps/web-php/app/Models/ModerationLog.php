@@ -1,0 +1,37 @@
+<?php
+
+namespace App\Models;
+
+use Illuminate\Database\Eloquent\Model;
+use Illuminate\Database\Eloquent\Relations\BelongsTo;
+
+class ModerationLog extends Model
+{
+    public const UPDATED_AT = null;
+
+    protected $fillable = [
+        'comment_id',
+        'actor_id',
+        'action',
+        'old_status',
+        'new_status',
+        'old_reason',
+        'new_reason',
+        'created_at',
+    ];
+
+    protected function casts(): array
+    {
+        return ['created_at' => 'datetime'];
+    }
+
+    public function comment(): BelongsTo
+    {
+        return $this->belongsTo(Comment::class);
+    }
+
+    public function actor(): BelongsTo
+    {
+        return $this->belongsTo(User::class, 'actor_id');
+    }
+}
