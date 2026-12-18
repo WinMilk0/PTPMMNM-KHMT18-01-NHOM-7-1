@@ -8,6 +8,7 @@ use App\Models\Comment;
 use App\Models\Stream;
 use App\Models\User;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Support\Facades\Http;
 use Tests\TestCase;
 
 class CorePlatformTest extends TestCase
@@ -46,6 +47,8 @@ class CorePlatformTest extends TestCase
 
     public function test_comment_retries_are_idempotent(): void
     {
+        $this->fakeModerationService();
+
         $viewer = User::factory()->create(['role' => 'viewer']);
         $stream = $this->stream($viewer);
 
@@ -66,6 +69,8 @@ class CorePlatformTest extends TestCase
 
     public function test_spam_pattern_is_held_for_moderation(): void
     {
+        $this->fakeModerationService();
+
         $viewer = User::factory()->create(['role' => 'viewer']);
         $stream = $this->stream($viewer);
 
@@ -166,6 +171,62 @@ class CorePlatformTest extends TestCase
         ]);
     }
 
+    public function test_http_moderation_client_publishes_a_valid_decision(): void
+    {
+        Http::fake([
+            'http://127.0.0.1:8001/v1/moderate' => Http::response([
+                'status' => 'published',
+                'spam_score' => 0.08,
+                'reason' => null,
+            ], 200),
+        ]);
+
+        $viewer = User::factory()->create(['role' => 'viewer']);
+        $stream = $this->stream($viewer);
+
+        $this->actingAs($viewer)
+            ->withHeader('Idempotency-Key', 'http-moderation-published')
+            ->postJson(route('streams.comments.store', $stream), ['body' => 'A safe comment'])
+            ->assertCreated()
+            ->assertJsonPath('comment.status', 'published');
+
+        Http::assertSent(fn ($request): bool => $request->url() === 'http://127.0.0.1:8001/v1/moderate'
+            && $request['text'] === 'A safe comment'
+            && $request['threshold'] === (float) $stream->spam_threshold);
+
+        $this->assertDatabaseHas('comments', [
+            'idempotency_key' => 'http-moderation-published',
+            'status' => 'published',
+            'moderation_source' => 'ai',
+        ]);
+    }
+
+    public function test_http_moderation_invalid_response_fails_closed(): void
+    {
+        Http::fake([
+            'http://127.0.0.1:8001/v1/moderate' => Http::response([
+                'status' => 'not-a-status',
+                'spam_score' => 2.5,
+                'reason' => 'Simulated invalid response',
+            ], 200),
+        ]);
+
+        $viewer = User::factory()->create(['role' => 'viewer']);
+        $stream = $this->stream($viewer);
+
+        $this->actingAs($viewer)
+            ->withHeader('Idempotency-Key', 'http-moderation-invalid')
+            ->postJson(route('streams.comments.store', $stream), ['body' => 'A safe comment'])
+            ->assertCreated()
+            ->assertJsonPath('comment.status', 'pending_review');
+
+        $this->assertDatabaseHas('comments', [
+            'idempotency_key' => 'http-moderation-invalid',
+            'status' => 'pending_review',
+            'moderation_source' => 'fallback_pending',
+        ]);
+    }
+
     public function test_published_comment_text_is_escaped_in_the_blade_feed(): void
     {
         $viewer = User::factory()->create(['role' => 'viewer']);
@@ -211,6 +272,26 @@ class CorePlatformTest extends TestCase
             'stream_source_url' => 'https://example.com/video.mp4',
             'is_live' => true,
             'spam_threshold' => 0.60,
+        ]);
+    }
+
+    private function fakeModerationService(): void
+    {
+        Http::fake([
+            'http://127.0.0.1:8001/v1/moderate' => function ($request) {
+                $text = mb_strtolower($request['text']);
+                $isSpam = str_contains($text, 'free money')
+                    || str_contains($text, 'crypto giveaway')
+                    || str_contains($text, 'click here')
+                    || preg_match('/(?:https?:\/\/\S+\s*){2,}/u', $text) === 1;
+                $spamScore = $isSpam ? 0.92 : 0.05;
+
+                return Http::response([
+                    'status' => $spamScore >= $request['threshold'] ? 'pending_review' : 'published',
+                    'spam_score' => $spamScore,
+                    'reason' => $isSpam ? 'Mock moderation detected a spam pattern.' : null,
+                ], 200);
+            },
         ]);
     }
 }

@@ -7,7 +7,7 @@ use App\Models\Comment;
 use App\Models\Stream;
 use App\Policies\CommentPolicy;
 use App\Policies\StreamPolicy;
-use App\Services\MockModerationClient;
+use App\Services\HttpModerationClient;
 use Illuminate\Support\Facades\Gate;
 use Illuminate\Support\ServiceProvider;
 
@@ -18,7 +18,7 @@ class AppServiceProvider extends ServiceProvider
      */
     public function register(): void
     {
-        $this->app->bind(ModerationClientInterface::class, MockModerationClient::class);
+        $this->app->bind(ModerationClientInterface::class, HttpModerationClient::class);
     }
 
     /**

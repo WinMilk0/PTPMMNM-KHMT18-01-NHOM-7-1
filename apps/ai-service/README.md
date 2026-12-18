@@ -1,8 +1,43 @@
 # AI moderation service contract
 
-This folder is reserved for the separate Python FastAPI service. The initial
-integration endpoint is `POST /v1/moderate`; no model or AI implementation is
-included in this core-platform bootstrap.
+This folder contains the separate local Python FastAPI moderation service.
+The initial integration endpoint is `POST /v1/moderate`.
+
+## Setup
+
+```powershell
+cd apps/ai-service
+python -m venv .venv
+.\.venv\Scripts\Activate.ps1
+pip install -r requirements.txt
+uvicorn main:app --host 127.0.0.1 --port 8001 --reload
+```
+
+Health check: `GET http://127.0.0.1:8001/health`.
+
+The local model is deterministic and runs without downloading a model or calling
+an external API. It combines a small spam lexicon with link, exact-recent-comment,
+and in-message repetition rules.
+
+## Simulate failures
+
+Set one environment variable before startup:
+
+```powershell
+$env:SIMULATE_ERROR_MODE = "timeout"       # HTTP 504 after a configurable delay
+$env:SIMULATE_ERROR_MODE = "http_error"    # HTTP 503
+$env:SIMULATE_ERROR_MODE = "invalid_response" # HTTP 200 with an invalid schema
+```
+
+Or override for one request:
+
+```powershell
+curl.exe -H "X-Simulate-Error: http_error" -H "Content-Type: application/json" `
+  -d '{\"comment_id\":1,\"stream_id\":1,\"author_id\":1,\"text\":\"hello\",\"threshold\":0.6,\"recent_hashes\":[]}' `
+  http://127.0.0.1:8001/v1/moderate
+```
+
+`SIMULATE_TIMEOUT_SECONDS` controls the timeout simulation delay (default 4).
 
 The Laravel application sends:
 

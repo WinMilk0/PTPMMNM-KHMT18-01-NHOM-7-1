@@ -7,8 +7,7 @@ external integration demo. See [the shared contract](docs/CONTRACT.md) and
 ## Monorepo layout
 
 - `apps/web-php/` — Laravel 12 web/core platform.
-- `apps/ai-service/` — FastAPI contract placeholder (AI implementation is a
-  separate workstream).
+- `apps/ai-service/` — FastAPI local rule-based moderation service.
 - `apps/external-demo/` — reserved for the external API demonstration.
 - `infra/db/` — PostgreSQL reference schema.
 - `datasets/` — reserved for moderation datasets.
