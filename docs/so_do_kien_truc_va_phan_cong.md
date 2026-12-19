@@ -12,59 +12,100 @@
 
 ```mermaid
 flowchart LR
-    Viewer["Người xem / Streamer / Moderator / Admin"]
-    External["Nền tảng ngoài"]
-    Web["Laravel Web<br/>Blade + fetch JSON<br/>Auth / RBAC / Moderation"]
-    AI["FastAPI local<br/>POST /v1/moderate"]
-    DB[("Cloud PostgreSQL<br/>SSL")]
+    Viewer["Người xem / Streamer / Moderator / Admin"]:::thang
+    External["Nền tảng ngoài"]:::kien
+    Core["Laravel Core<br/>Auth / RBAC / Stream<br/>Blade + polling after_id"]:::hoang
+    Moderation["Laravel Moderation<br/>Queue / Audit / Stats / External API"]:::kien
+    AI["FastAPI local<br/>POST /v1/moderate"]:::hung
+    DB[("Cloud PostgreSQL<br/>SSL")]:::hoang
+    Delivery["Dataset / Tests / README / Release"]:::thang
 
-    Viewer <-->|"Trang phòng, bình luận,<br/>polling after_id (3–5 giây)"| Web
-    External -->|"POST /api/v1/external/comments<br/>X-API-Key + Idempotency-Key"| Web
-    Web -->|"comment + threshold<br/>timeout ngắn"| AI
-    AI -->|"status + spam_score + reason"| Web
-    Web <-->|"users, streams, comments,<br/>moderation_logs, api_clients"| DB
+    Viewer <-->|"Trang livestream,<br/>bình luận, polling 3–5 giây"| Core
+    Core -->|"Gửi nội dung cần kiểm duyệt"| Moderation
+    External -->|"POST /api/v1/external/comments<br/>X-API-Key + Idempotency-Key"| Moderation
+    Moderation -->|"comment + threshold<br/>timeout ngắn"| AI
+    AI -->|"status + spam_score + reason"| Moderation
+    Core <-->|"users, streams, comments"| DB
+    Moderation <-->|"comments, moderation_logs,<br/>api_clients"| DB
+    Delivery -. "kiểm thử và nghiệm thu" .-> Core
+    Delivery -. "kiểm thử và nghiệm thu" .-> AI
+    Delivery -. "kiểm thử và nghiệm thu" .-> Moderation
+
+    classDef hoang fill:#dbeafe,stroke:#2563eb,color:#172554,stroke-width:2px
+    classDef hung fill:#ffedd5,stroke:#ea580c,color:#7c2d12,stroke-width:2px
+    classDef kien fill:#dcfce7,stroke:#16a34a,color:#14532d,stroke-width:2px
+    classDef thang fill:#f3e8ff,stroke:#9333ea,color:#581c87,stroke-width:2px
 ```
 
 Laravel là điểm tiếp nhận cho giao diện và API ngoài, đồng thời lưu trạng thái bình luận vào PostgreSQL. Khi dịch vụ AI không sẵn sàng hoặc phản hồi không hợp lệ, bình luận phải được giữ ở `pending_review`; không đưa nội dung chưa có quyết định vào feed công khai.
 
-## 2. Phân công 4 thành viên
+## 2. Sơ đồ luồng công việc và bàn giao
 
-Các luồng được tách theo thư mục và hợp đồng chung để có thể làm song song. Thành viên giữ phạm vi phụ trách, cập nhật hợp đồng khi có thay đổi và phối hợp review trước khi ghép.
+Màu nền xác định người phụ trách; các nhãn **D1/D2/D3** đặt ngay trong từng nút thể hiện thời điểm thực hiện. Các luồng chạy song song theo từng thành viên, còn mũi tên nét đứt biểu diễn hợp đồng hoặc đầu ra cần bàn giao giữa các luồng.
 
-| Thành viên | Trọng tâm trong 3 ngày | Thư mục / file chính | Đầu ra cần bàn giao |
-|---|---|---|---|
-| **Nguyễn Việt Hoàng** — Core Platform, Auth, RBAC & Stream | Cloud PostgreSQL (SSL); migrations/seeders cho 4 vai trò (`viewer`, `streamer`, `moderator`, `admin`); phòng livestream và video mẫu; gửi bình luận an toàn/idempotent; polling `after_id`; chốt `docs/CONTRACT.md`. | `apps/web-php` (Auth, Stream, Migrations/Seeders), `infra/db/`, `docs/CONTRACT.md` | Bản gốc chạy được trên DB thật và hợp đồng JSON/API ổn định để 3 thành viên còn lại tích hợp. |
-| **Cao Minh Hưng** — Dịch vụ AI phân loại spam | FastAPI `POST /v1/moderate`; mô hình local và rule phát hiện lặp/link; áp dụng `spam_threshold` theo phòng; endpoint `/health`; chế độ giả lập lỗi/timeout. | `apps/ai-service/` | Service chạy độc lập, script đánh giá ngưỡng và báo cáo tỷ lệ spam bỏ lọt (FN) / giữ nhầm (FP). |
-| **Nguyễn Trung Kiên** — Kiểm duyệt, lịch sử, thống kê & API ngoài | Client PHP gọi Python với timeout ngắn, fallback `pending_review`, retry không trùng; hàng chờ lọc theo phòng/thời gian/trạng thái và cập nhật từng dòng giữ bộ lọc; `moderation_logs` gồm cả khôi phục; thống kê admin; API `X-API-Key`; module tích hợp tham chiếu. | `apps/web-php` (Moderation, Audit, Stats, External API), `apps/external-client/` | Luồng duyệt/ẩn/khôi phục có nhật ký đầy đủ và module tham chiếu gửi bình luận, nhận trạng thái. |
-| **Mạc Đức Thắng** — UI/UX, Dataset, Test & Bàn giao | Giao diện responsive và điều hướng bàn phím; thông báo chữ cho trạng thái đang xử lý/lỗi/rỗng; thanh chỉnh ngưỡng cho streamer; tập dữ liệu tiếng Việt (UCI SMS, link hợp lệ, quảng cáo lặp); test tự động PHP–Python; PR/Release; README. | `datasets/`, `tests/`, `docs/README.md`, GitHub Release | Dataset sạch có thể chia sẻ hợp pháp; minh chứng một bug và commit sửa lỗi; bản Release cài chạy được; README nêu cấu hình, nguồn và giấy phép. |
+```mermaid
+flowchart LR
+    subgraph Hoang["Nguyễn Việt Hoàng · Core Platform"]
+        H1["D1 · Chốt schema, JSON contract, header API;<br/>dựng migrations/seeders, Auth/RBAC, stream,<br/>bình luận an toàn và polling; đẩy khung repo"]:::hoang
+        H2["D2 · Ghép PHP–Python–Cloud DB;<br/>kiểm tra quyền chủ phòng/admin,<br/>ngưỡng và tương thích trạng thái/polling"]:::hoang
+        H3["D3 · Chạy UAT phần Core:<br/>Auth/RBAC, XSS, pending riêng người gửi,<br/>Cloud DB và vận hành demo"]:::hoang
+        H1 --> H2 --> H3
+    end
 
-## 3. Luồng làm việc trong 3 ngày
+    subgraph Hung["Cao Minh Hưng · AI"]
+        A1["D1 · Dựng FastAPI /v1/moderate,<br/>mô hình local, rule lặp/link,<br/>/health và giả lập lỗi"]:::hung
+        A2["D2 · Tích hợp threshold phòng;<br/>đánh giá ngưỡng, FN/FP,<br/>xử lý lỗi/timeout"]:::hung
+        A3["D3 · Chạy ca E2E của AI;<br/>bàn giao kết quả đánh giá<br/>và trình bày service"]:::hung
+        A1 --> A2 --> A3
+    end
 
-### Ngày 1 — Chốt hợp đồng và dựng lõi độc lập
+    subgraph Kien["Nguyễn Trung Kiên · Moderation / API ngoài"]
+        K1["D1 · Bám contract và schema;<br/>chuẩn bị tích hợp PHP, DB,<br/>X-API-Key và idempotency"]:::kien
+        K2["D2 · Client HTTP timeout/fallback;<br/>hàng chờ DB, audit duyệt/ẩn/khôi phục,<br/>thống kê admin, external-client;<br/>ghi bug thật và commit fix"]:::kien
+        K3["D3 · Kiểm thử E2E API ngoài,<br/>moderation_logs, thống kê;<br/>trình bày luồng tích hợp"]:::kien
+        K1 --> K2 --> K3
+    end
 
-- Buổi sáng (30–60 phút đồng bộ): Người 1 chốt `docs/CONTRACT.md`, gồm schema `comments`/`streams`/`moderation_logs`, payload `POST /v1/moderate`, header `X-API-Key` và `Idempotency-Key`; sau đó đẩy khung repository lên Git.
-- Tách nhánh theo phạm vi của từng thành viên để bắt đầu làm song song.
-- Thay đổi payload, schema hoặc enum phải được cập nhật trong hợp đồng chung trước khi tích hợp.
+    subgraph Thang["Mạc Đức Thắng · UI/UX / Test / Release"]
+        T1["D1 · Dựng UI responsive/accessibility;<br/>chuẩn bị nguồn dataset và giấy phép,<br/>khung test PHP–Python"]:::thang
+        T2["D2 · Thanh chỉnh threshold;<br/>thông báo trạng thái/lỗi/rỗng;<br/>bổ sung test tự động, ghi bug<br/>và commit sửa lỗi"]:::thang
+        T3["D3 · UAT giao diện và test;<br/>chốt README/nguồn/giấy phép,<br/>tạo Git tag và Release"]:::thang
+        T1 --> T2 --> T3
+    end
 
-### Ngày 2 — Ghép nối thật, xử lý lỗi và tối ưu ngưỡng
+    H1 -. "contract/schema/API ổn định" .-> A1
+    H1 -. "contract/schema/API ổn định" .-> K1
+    H1 -. "khung Core để tích hợp UI/test" .-> T1
+    A2 -. "endpoint và kết quả FN/FP" .-> K2
+    H2 -. "Core/threshold sẵn sàng" .-> T2
+    K2 -. "API, logs và DB sẵn sàng" .-> H3
+    K2 -. "luồng tích hợp để nghiệm thu" .-> T3
+    A2 -. "service để nghiệm thu" .-> T3
 
-- Ghép PHP – Python – Cloud DB. Người 3 thay `MockModerationClient` bằng client gọi FastAPI thật, đặt timeout ngắn, fallback về `pending_review` và giữ `idempotency_key` khi retry.
-- Kiểm tra các luồng đặc thù giữa moderation, trạng thái bình luận, hàng chờ và polling.
-- Mỗi thành viên mở PR và tham gia review chéo; ghi nhận ít nhất một lỗi thật cùng commit sửa lỗi để làm minh chứng kiểm thử/sửa lỗi và đóng góp cá nhân.
+    classDef hoang fill:#dbeafe,stroke:#2563eb,color:#172554,stroke-width:2px
+    classDef hung fill:#ffedd5,stroke:#ea580c,color:#7c2d12,stroke-width:2px
+    classDef kien fill:#dcfce7,stroke:#16a34a,color:#14532d,stroke-width:2px
+    classDef thang fill:#f3e8ff,stroke:#9333ea,color:#581c87,stroke-width:2px
+```
 
-### Ngày 3 — UAT, Release và nghiệm thu/bảo vệ
+### Chú giải màu
 
-- Chạy kiểm thử end-to-end qua giao diện Laravel, dịch vụ FastAPI và Cloud PostgreSQL.
-- Người 4 chốt README (cấu hình, phiên bản, nguồn/giấy phép mã–mô hình–dữ liệu và một ca xử lý sai), sau đó tạo Git tag/Release.
-- Mỗi thành viên trình bày và vận hành trực tiếp đúng phần mã mình phụ trách; chuẩn bị giải thích cách xử lý một yêu cầu sửa đổi nhỏ.
+| Màu | Thành viên | Phạm vi |
+|---|---|---|
+| <span style="color:#2563eb">Xanh dương</span> | Nguyễn Việt Hoàng | Core Platform, Auth, RBAC, Stream, PostgreSQL, contract |
+| <span style="color:#ea580c">Cam</span> | Cao Minh Hưng | FastAPI, mô hình/rule, ngưỡng và đánh giá FN/FP |
+| <span style="color:#16a34a">Xanh lá</span> | Nguyễn Trung Kiên | Moderation, audit, thống kê và API ngoài |
+| <span style="color:#9333ea">Tím</span> | Mạc Đức Thắng | UI/UX, dataset, test, README và Release |
 
-## 4. Điểm kiểm tra chéo trước khi khóa code
+Các nhãn D1/D2/D3 chỉ đánh dấu thứ tự công việc trong sơ đồ, không phải các mục nội dung tách theo ngày. Các thành viên làm song song trong phạm vi riêng; hợp đồng chung và các mũi tên bàn giao giúp ghép nối mà không chờ nhau hoàn thành toàn bộ.
+
+## 3. Điểm kiểm tra chéo trước khi khóa code
 
 - **Bảo mật và hiển thị:** Không để lộ API key thô trong repository hoặc frontend; mọi bình luận phải được escape khi render để chống XSS.
 - **Nhất quán trạng thái:** Bình luận `pending_review` chỉ hiện cho người gửi tại phòng livestream, không xuất hiện trong feed chung.
 - **Ổn định Cloud DB miễn phí:** Kiểm tra giới hạn kết nối và thời gian sleep trước giờ nghiệm thu/triển khai để tránh lỗi khi chạy chuỗi test liên tiếp.
 
-## 5. Hợp đồng tích hợp và nguyên tắc bàn giao
+## 4. Hợp đồng tích hợp và nguyên tắc bàn giao
 
 - Laravel và FastAPI dùng chung request/response đã chốt trong `docs/CONTRACT.md`; không tự ý đổi tên trường hoặc enum khi chưa cập nhật hợp đồng.
 - Mỗi bình luận gửi lại khi retry phải dùng lại `Idempotency-Key`; API ngoài không được lưu hoặc ghi log API key thô.
