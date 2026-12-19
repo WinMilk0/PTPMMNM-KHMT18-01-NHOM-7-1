@@ -28,9 +28,10 @@ credentials and keep `.env` out of source control.
    as `DATABASE_URL` by Neon CLI. The CLI writes that value to the repository
    root's `.env.local`, while Laravel reads `apps/web-php/.env`; keep both files
    private and never commit or print the connection URL. Keep
-   `AI_SERVICE_URL=http://127.0.0.1:8001` for the local FastAPI service. The
-   template selects `MODERATION_DRIVER=mock`, so the core can be demonstrated
-   without FastAPI; set it to `http` to use the real service.
+   `AI_SERVICE_URL=http://127.0.0.1:8001`, `AI_SERVICE_TIMEOUT=60`, and
+   `MODERATION_DRIVER=http` to use local FastAPI moderation. Install Ollama,
+   download `qwen2.5:3b` with `ollama pull qwen2.5:3b`, and start the FastAPI
+   service as described in [`../ai-service/README.md`](../ai-service/README.md).
 4. Install dependencies, generate the app key, run the schema and sample data:
 
    ```powershell
@@ -63,8 +64,9 @@ deploying. Public demo media URLs are used for the seed streams.
 - Idempotent authenticated comment submission with a generated
   `Idempotency-Key`; whitespace-only bodies are rejected.
 - `ModerationClientInterface` selects `MockModerationClient` or
-  `HttpModerationClient` with `MODERATION_DRIVER`; transport and
-  invalid-response failures fail closed to `pending_review`/`fallback_pending`.
+  `HttpModerationClient` with `MODERATION_DRIVER`; use `http` for local Ollama
+  model moderation through FastAPI. Transport and invalid-response failures
+  fail closed to `pending_review`/`fallback_pending`.
 - Moderation is synchronous. Retrying a comment with the same idempotency key
   returns its stored status without creating another comment or resending it
   to the AI service; a timed-out decision remains for manual review.

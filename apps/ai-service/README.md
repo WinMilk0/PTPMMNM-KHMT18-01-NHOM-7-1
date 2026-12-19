@@ -1,11 +1,14 @@
 # AI moderation service contract
 
-This folder contains the separate local Python FastAPI moderation service.
-The initial integration endpoint is `POST /v1/moderate`.
+This folder contains a local Python FastAPI moderation service that uses an
+Ollama-hosted language model and local repetition/link rules.
 
 ## Setup
 
 ```powershell
+# Install Ollama from https://ollama.com/download/windows, then open a new PowerShell.
+ollama pull qwen2.5:3b
+
 cd apps/ai-service
 python -m venv .venv
 .\.venv\Scripts\Activate.ps1
@@ -15,9 +18,21 @@ uvicorn main:app --host 127.0.0.1 --port 8001 --reload
 
 Health check: `GET http://127.0.0.1:8001/health`.
 
-The local model is deterministic and runs without downloading a model or calling
-an external API. It combines a small spam lexicon with link, exact-recent-comment,
-and in-message repetition rules.
+The moderation model is `qwen2.5:3b` by default. It runs on the local Ollama
+server at `http://127.0.0.1:11434`; prompts and comments are not sent to a cloud
+API. The first model response may be slower while Ollama loads the model. The
+FastAPI service combines the model score with local spam-phrase, multiple-link,
+recent-hash, and repeated-text rules. If Ollama is stopped or its model is
+missing, moderation returns an error so Laravel can fail closed to
+`pending_review`.
+
+Optional environment variables:
+
+```powershell
+$env:OLLAMA_URL = "http://127.0.0.1:11434"
+$env:OLLAMA_MODEL = "qwen2.5:3b"
+$env:OLLAMA_TIMEOUT_SECONDS = "45"
+```
 
 ## Simulate failures
 
@@ -38,6 +53,7 @@ curl.exe -H "X-Simulate-Error: http_error" -H "Content-Type: application/json" `
 ```
 
 `SIMULATE_TIMEOUT_SECONDS` controls the timeout simulation delay (default 4).
+Failure simulation runs before model inference, so it does not require Ollama.
 
 The Laravel application sends:
 
