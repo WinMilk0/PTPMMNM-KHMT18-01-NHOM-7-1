@@ -6,8 +6,11 @@ use App\Contracts\ModerationClientInterface;
 use App\DTO\ModerationDecision;
 use App\Models\ApiClient;
 use App\Models\Comment;
+use App\Models\ModerationLog;
 use App\Models\Stream;
 use App\Models\User;
+use App\Services\MockModerationClient;
+use Database\Seeders\DatabaseSeeder;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\Http;
 use Tests\TestCase;
@@ -15,6 +18,36 @@ use Tests\TestCase;
 class CorePlatformTest extends TestCase
 {
     use RefreshDatabase;
+
+    public function test_database_seeder_creates_four_roles_and_is_repeatable(): void
+    {
+        $this->seed(DatabaseSeeder::class);
+        $this->seed(DatabaseSeeder::class);
+
+        $this->assertDatabaseCount('users', 4);
+        $this->assertDatabaseCount('streams', 2);
+        $this->assertDatabaseCount('comments', 4);
+
+        foreach (['admin', 'moderator', 'streamer', 'viewer'] as $role) {
+            $this->assertDatabaseHas('users', ['role' => $role]);
+        }
+    }
+
+    public function test_mock_moderation_client_can_run_without_fastapi(): void
+    {
+        config(['services.moderation.driver' => 'mock']);
+
+        $client = app(ModerationClientInterface::class);
+        $this->assertInstanceOf(MockModerationClient::class, $client);
+
+        $decision = $client->moderate([
+            'text' => 'free money click here',
+            'threshold' => 0.60,
+        ]);
+
+        $this->assertSame('pending_review', $decision->status);
+        $this->assertSame(0.92, $decision->spamScore);
+    }
 
     public function test_self_registration_always_assigns_viewer_role(): void
     {
@@ -156,6 +189,70 @@ class CorePlatformTest extends TestCase
             'new_status' => 'published',
         ]);
         $this->assertDatabaseCount('moderation_logs', 3);
+    }
+
+    public function test_poll_delivers_approved_older_comments_and_removes_hidden_comments(): void
+    {
+        $streamer = User::factory()->create(['role' => 'streamer']);
+        $viewer = User::factory()->create(['role' => 'viewer']);
+        $moderator = User::factory()->create(['role' => 'moderator']);
+        $stream = $this->stream($streamer);
+        $pending = Comment::create([
+            'stream_id' => $stream->id,
+            'user_id' => $viewer->id,
+            'body' => 'Waiting for review',
+            'status' => 'pending_review',
+            'moderation_source' => 'fallback_pending',
+            'idempotency_key' => 'poll-pending-comment',
+        ]);
+        $published = Comment::create([
+            'stream_id' => $stream->id,
+            'user_id' => $viewer->id,
+            'body' => 'Already published',
+            'status' => 'published',
+            'moderation_source' => 'ai',
+            'idempotency_key' => 'poll-published-comment',
+        ]);
+
+        $this->actingAs($viewer)
+            ->getJson(route('streams.comments.poll', [
+                'stream' => $stream,
+                'after_id' => $published->id,
+                'after_moderation_log_id' => 0,
+            ]))
+            ->assertOk()
+            ->assertJsonCount(0, 'comments')
+            ->assertJsonPath('next_after_id', $published->id);
+
+        $this->actingAs($moderator)
+            ->patch(route('moderation.comments.update', [$pending, 'approve']))
+            ->assertRedirect();
+
+        $approvalLogId = ModerationLog::query()->max('id');
+        $this->actingAs($viewer)
+            ->getJson(route('streams.comments.poll', [
+                'stream' => $stream,
+                'after_id' => $published->id,
+                'after_moderation_log_id' => 0,
+            ]))
+            ->assertOk()
+            ->assertJsonPath('comment_updates.0.id', $pending->id)
+            ->assertJsonPath('comment_updates.0.status', 'published')
+            ->assertJsonPath('next_moderation_log_id', $approvalLogId);
+
+        $this->actingAs($moderator)
+            ->patch(route('moderation.comments.update', [$published, 'hide']))
+            ->assertRedirect();
+
+        $this->actingAs($viewer)
+            ->getJson(route('streams.comments.poll', [
+                'stream' => $stream,
+                'after_id' => $published->id,
+                'after_moderation_log_id' => $approvalLogId,
+            ]))
+            ->assertOk()
+            ->assertJsonPath('removed_ids.0', $published->id)
+            ->assertJsonCount(0, 'comment_updates');
     }
 
     public function test_moderation_client_failures_leave_comments_pending(): void

@@ -2,6 +2,7 @@
 
 namespace App\Http\Controllers;
 
+use App\Models\ModerationLog;
 use App\Models\Stream;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
@@ -22,6 +23,13 @@ class StreamController extends Controller
 
     public function show(Stream $stream): View
     {
+        $cursor = (int) $stream->comments()
+            ->where('status', 'published')
+            ->max('id');
+        $moderationCursor = (int) ModerationLog::query()
+            ->whereHas('comment', fn ($query) => $query->where('stream_id', $stream->id))
+            ->max('id');
+
         $comments = $stream->comments()
             ->with('user:id,name')
             ->where('status', 'published')
@@ -39,9 +47,6 @@ class StreamController extends Controller
                 ->get(['id', 'status', 'created_at'])
             : collect();
 
-        $cursor = (int) $stream->comments()
-            ->where('status', 'published')
-            ->max('id');
         $moderationQueue = auth()->user()?->hasRole('moderator', 'admin')
             ? $stream->comments()
                 ->with('user:id,name')
@@ -57,6 +62,7 @@ class StreamController extends Controller
             'ownPendingComments',
             'moderationQueue',
             'cursor',
+            'moderationCursor',
         ));
     }
 

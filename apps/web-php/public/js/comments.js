@@ -5,6 +5,7 @@
     if (!app || !list) return;
 
     let afterId = Number(app.dataset.afterId || 0);
+    let moderationCursor = Number(app.dataset.moderationCursor || 0);
     let polling = false;
     let pendingKey = null;
     let pendingBody = null;
@@ -60,6 +61,7 @@
         try {
             const url = new URL(app.dataset.pollUrl, window.location.origin);
             url.searchParams.set('after_id', String(afterId));
+            url.searchParams.set('after_moderation_log_id', String(moderationCursor));
             const response = await fetch(url, {
                 headers: { Accept: 'application/json' },
                 credentials: 'same-origin',
@@ -68,9 +70,16 @@
 
             const data = await response.json();
             data.comments.forEach(renderComment);
+            data.comment_updates.forEach(renderComment);
+            data.removed_ids.forEach((id) => findComment(id)?.remove());
             data.own_statuses.forEach(renderComment);
             afterId = Math.max(afterId, Number(data.next_after_id || afterId));
+            moderationCursor = Math.max(
+                moderationCursor,
+                Number(data.next_moderation_log_id || moderationCursor),
+            );
             app.dataset.afterId = String(afterId);
+            app.dataset.moderationCursor = String(moderationCursor);
         } catch (error) {
             const feedback = document.getElementById('comment-feedback');
             if (feedback) feedback.textContent = error.message;

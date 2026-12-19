@@ -25,7 +25,8 @@
     <div class="stream-layout" id="stream-app"
         data-poll-url="{{ route('streams.comments.poll', $stream) }}"
         data-store-url="{{ route('streams.comments.store', $stream) }}"
-        data-after-id="{{ $cursor }}">
+        data-after-id="{{ $cursor }}"
+        data-moderation-cursor="{{ $moderationCursor }}">
         <section class="player-panel">
             @php
                 $isHls = str_ends_with(strtolower(parse_url($stream->stream_source_url, PHP_URL_PATH) ?? ''), '.m3u8');

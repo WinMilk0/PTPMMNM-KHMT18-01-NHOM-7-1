@@ -25,7 +25,9 @@ credentials and keep `.env` out of source control.
 
 3. Edit `.env` with the provider's host, database, username, password, and
    `DB_SSLMODE=require`. Keep `AI_SERVICE_URL=http://127.0.0.1:8001` for the
-   local FastAPI service.
+   local FastAPI service. The template selects `MODERATION_DRIVER=mock`, so
+   the core can be demonstrated without FastAPI; set it to `http` to use the
+   real service.
 4. Install dependencies, generate the app key, run the schema and sample data:
 
    ```powershell
@@ -57,9 +59,9 @@ deploying. Public demo media URLs are used for the seed streams.
   pending-review notices for their author, and 4-second cursor polling.
 - Idempotent authenticated comment submission with a generated
   `Idempotency-Key`; whitespace-only bodies are rejected.
-- `ModerationClientInterface` is bound to `HttpModerationClient`, which calls
-  `POST /v1/moderate` on the FastAPI service. Transport and invalid-response
-  failures fail closed to `pending_review`/`fallback_pending`.
+- `ModerationClientInterface` selects `MockModerationClient` or
+  `HttpModerationClient` with `MODERATION_DRIVER`; transport and
+  invalid-response failures fail closed to `pending_review`/`fallback_pending`.
 - Filterable moderation queue at `/moderation`, with comment action history
   and audit logs for approve/hide/restore actions.
 - Admin-only statistics at `/admin/statistics`.

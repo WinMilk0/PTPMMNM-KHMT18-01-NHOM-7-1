@@ -38,9 +38,10 @@ responses, timeouts, or unavailable AI service must not publish a comment
 without a decision: the web application stores it as `pending_review` with
 `moderation_source=fallback_pending`.
 
-The Laravel `ModerationClientInterface` is the integration seam. Laravel uses
-`HttpModerationClient`; transport failures and invalid responses are held for
-manual review with `moderation_source=fallback_pending`.
+The Laravel `ModerationClientInterface` is the integration seam. Select the
+local `MockModerationClient` or `HttpModerationClient` with
+`MODERATION_DRIVER=mock|http`. Transport failures and invalid responses are
+held for manual review with `moderation_source=fallback_pending`.
 
 ## PostgreSQL tables
 
@@ -53,8 +54,11 @@ manual review with `moderation_source=fallback_pending`.
 | `api_clients` | `id`, `name`, unique `key_hash`, `is_active`, `created_at` |
 
 The public feed is ordered by `comments.id` and exposes only `published`
-comments. A user may additionally receive their own `pending_review` comments
-as status updates. `hidden` comments are never part of the public feed.
+comments. Polling uses `after_id` for new comments and
+`after_moderation_log_id` for status transitions, so an approved older comment
+can enter an already-open feed and a hidden comment can be removed from it. A
+user may additionally receive their own `pending_review` comments as status
+updates. `hidden` comments are never part of the public feed.
 
 ## External comment API
 
