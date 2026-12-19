@@ -255,6 +255,136 @@ class CorePlatformTest extends TestCase
             ->assertJsonCount(0, 'comment_updates');
     }
 
+    public function test_moderator_poll_includes_pending_and_hidden_comments_without_removing_them(): void
+    {
+        $streamer = User::factory()->create(['role' => 'streamer']);
+        $moderator = User::factory()->create(['role' => 'moderator']);
+        $stream = $this->stream($streamer);
+        $pending = Comment::create([
+            'stream_id' => $stream->id,
+            'body' => 'Pending for moderator',
+            'status' => 'pending_review',
+            'moderation_source' => 'fallback_pending',
+            'idempotency_key' => 'moderator-poll-pending',
+        ]);
+        $hidden = Comment::create([
+            'stream_id' => $stream->id,
+            'body' => 'Hidden for moderator',
+            'status' => 'hidden',
+            'moderation_source' => 'manual',
+            'idempotency_key' => 'moderator-poll-hidden',
+        ]);
+
+        $this->actingAs($moderator)
+            ->getJson(route('streams.comments.poll', [
+                'stream' => $stream,
+                'after_id' => 0,
+                'after_moderation_log_id' => 0,
+            ]))
+            ->assertOk()
+            ->assertJsonPath('moderation_comments.0.id', $pending->id)
+            ->assertJsonPath('moderation_comments.1.id', $hidden->id)
+            ->assertJsonCount(0, 'removed_ids');
+    }
+
+    public function test_moderation_history_is_role_restricted_and_returns_audit_fields(): void
+    {
+        $streamer = User::factory()->create(['role' => 'streamer']);
+        $moderator = User::factory()->create(['role' => 'moderator']);
+        $viewer = User::factory()->create(['role' => 'viewer']);
+        $stream = $this->stream($streamer);
+        $comment = Comment::create([
+            'stream_id' => $stream->id,
+            'user_id' => $viewer->id,
+            'body' => 'History target',
+            'status' => 'published',
+            'moderation_source' => 'manual',
+            'idempotency_key' => 'history-target',
+        ]);
+        ModerationLog::create([
+            'comment_id' => $comment->id,
+            'actor_id' => $moderator->id,
+            'action' => 'approve',
+            'old_status' => 'pending_review',
+            'new_status' => 'published',
+            'new_reason' => 'Reviewed by a moderator',
+            'created_at' => now(),
+        ]);
+
+        $this->actingAs($viewer)
+            ->getJson(route('moderation.comments.history', $comment))
+            ->assertForbidden();
+
+        $this->actingAs($moderator)
+            ->getJson(route('moderation.comments.history', $comment))
+            ->assertOk()
+            ->assertJsonPath('comment.status', 'published')
+            ->assertJsonPath('logs.0.action', 'approve')
+            ->assertJsonPath('logs.0.new_reason', 'Reviewed by a moderator');
+    }
+
+    public function test_moderation_watch_controls_are_only_rendered_for_moderators_and_admins(): void
+    {
+        $streamer = User::factory()->create(['role' => 'streamer']);
+        $viewer = User::factory()->create(['role' => 'viewer']);
+        $moderator = User::factory()->create(['role' => 'moderator']);
+        $stream = $this->stream($streamer);
+        $comment = Comment::create([
+            'stream_id' => $stream->id,
+            'user_id' => $viewer->id,
+            'body' => 'A pending comment for role checks',
+            'status' => 'pending_review',
+            'moderation_source' => 'fallback_pending',
+            'idempotency_key' => 'role-check-pending',
+        ]);
+
+        $this->actingAs($viewer)
+            ->get(route('streams.show', $stream))
+            ->assertOk()
+            ->assertDontSee('Hàng chờ kiểm duyệt')
+            ->assertDontSee(route('moderation.comments.history', $comment));
+
+        $this->actingAs($moderator)
+            ->get(route('streams.show', $stream))
+            ->assertOk()
+            ->assertSee('Hàng chờ kiểm duyệt')
+            ->assertSee(route('moderation.comments.history', $comment));
+    }
+
+    public function test_stream_search_matches_public_comments_but_never_pending_comments(): void
+    {
+        $viewer = User::factory()->create(['role' => 'viewer']);
+        $stream = $this->stream($viewer);
+        foreach ([
+            ['body' => 'A searchable public phrase', 'status' => 'published', 'key' => 'search-published'],
+            ['body' => 'A searchable private phrase', 'status' => 'pending_review', 'key' => 'search-pending'],
+        ] as $fixture) {
+            Comment::create([
+                'stream_id' => $stream->id,
+                'user_id' => $viewer->id,
+                'body' => $fixture['body'],
+                'status' => $fixture['status'],
+                'moderation_source' => 'manual',
+                'idempotency_key' => $fixture['key'],
+            ]);
+        }
+
+        $this->get(route('streams.index', ['q' => 'searchable']))
+            ->assertOk()
+            ->assertSee('A searchable public phrase')
+            ->assertDontSee('A searchable private phrase');
+    }
+
+    public function test_moderation_health_badge_reports_mock_driver_without_calling_fastapi(): void
+    {
+        config(['services.moderation.driver' => 'mock']);
+
+        $this->getJson(route('moderation.health'))
+            ->assertOk()
+            ->assertJsonPath('state', 'mock')
+            ->assertJsonPath('label', 'AI · Mock');
+    }
+
     public function test_moderation_client_failures_leave_comments_pending(): void
     {
         $viewer = User::factory()->create(['role' => 'viewer']);

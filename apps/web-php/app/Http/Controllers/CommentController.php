@@ -56,6 +56,7 @@ class CommentController extends Controller
         return response()->json([
             'comment' => $this->commentPayload($comment->fresh('user')),
             'duplicate' => ! $comment->wasRecentlyCreated,
+            'moderation_fallback' => $comment->moderation_source === 'fallback_pending',
         ], $comment->wasRecentlyCreated ? 201 : 200);
     }
 
@@ -76,6 +77,17 @@ class CommentController extends Controller
             ->limit(100)
             ->get();
 
+        $canModerate = $request->user()?->hasRole('moderator', 'admin') ?? false;
+        $moderationComments = $canModerate
+            ? $stream->comments()
+                ->with('user:id,name')
+                ->whereIn('status', ['pending_review', 'hidden'])
+                ->where('id', '>', $afterId)
+                ->orderBy('id')
+                ->limit(100)
+                ->get()
+            : collect();
+
         $moderationLogs = ModerationLog::query()
             ->with('comment.user')
             ->where('id', '>', $afterModerationLogId)
@@ -88,6 +100,7 @@ class CommentController extends Controller
             ->filter()
             ->unique('id')
             ->values();
+        $changedComments->loadMissing('user:id,name');
 
         $ownStatuses = $request->user()
             ? $stream->comments()
@@ -99,11 +112,18 @@ class CommentController extends Controller
                 ->values()
                 ->map(fn (Comment $comment): array => [
                     'id' => $comment->id,
-                    'body' => $comment->status === 'published' ? $comment->body : null,
+                    'author' => 'Bạn',
+                    'body' => $comment->status === 'published' || $canModerate ? $comment->body : null,
                     'status' => $comment->status,
                     'created_at' => $comment->created_at?->toIso8601String(),
                 ])
             : collect();
+
+        $nextAfterId = max(
+            $afterId,
+            (int) ($published->max('id') ?? 0),
+            (int) ($moderationComments->max('id') ?? 0),
+        );
 
         return response()->json([
             'comments' => $published->map(fn (Comment $comment): array => $this->commentPayload($comment)),
@@ -111,15 +131,18 @@ class CommentController extends Controller
                 ->where('status', 'published')
                 ->map(fn (Comment $comment): array => $this->commentPayload($comment))
                 ->values(),
-            'removed_ids' => $changedComments
-                ->where('status', 'hidden')
-                ->pluck('id')
+            'moderation_comments' => $moderationComments
+                ->concat($canModerate
+                    ? $changedComments->whereIn('status', ['pending_review', 'hidden'])
+                    : collect())
+                ->unique('id')
+                ->map(fn (Comment $comment): array => $this->commentPayload($comment))
                 ->values(),
+            'removed_ids' => $canModerate
+                ? collect()
+                : $changedComments->where('status', 'hidden')->pluck('id')->values(),
             'own_statuses' => $ownStatuses,
-            'next_after_id' => max(
-                $afterId,
-                (int) ($published->max('id') ?? $afterId),
-            ),
+            'next_after_id' => $nextAfterId,
             'next_moderation_log_id' => max(
                 $afterModerationLogId,
                 (int) ($moderationLogs->max('id') ?? $afterModerationLogId),

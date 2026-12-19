@@ -2,6 +2,7 @@
 
 namespace App\Http\Controllers;
 
+use App\Models\Comment;
 use App\Models\ModerationLog;
 use App\Models\Stream;
 use Illuminate\Http\RedirectResponse;
@@ -10,44 +11,75 @@ use Illuminate\View\View;
 
 class StreamController extends Controller
 {
-    public function index(): View
+    public function index(Request $request): View
     {
+        $validated = $request->validate([
+            'q' => ['nullable', 'string', 'max:100'],
+        ]);
+        $search = trim($validated['q'] ?? '');
+        $pattern = '%'.mb_strtolower($search).'%';
+
         $streams = Stream::query()
             ->with('owner:id,name')
+            ->when($search !== '', fn ($query) => $query->where(function ($query) use ($pattern): void {
+                $query->whereRaw('LOWER(title) LIKE ?', [$pattern])
+                    ->orWhereRaw('LOWER(description) LIKE ?', [$pattern])
+                    ->orWhereHas('owner', fn ($owner) => $owner->whereRaw('LOWER(name) LIKE ?', [$pattern]));
+            }))
             ->orderByDesc('is_live')
             ->orderByDesc('created_at')
             ->get();
+        $commentResults = $search === ''
+            ? collect()
+            : Comment::query()
+                ->with(['stream:id,title', 'user:id,name'])
+                ->where('status', 'published')
+                ->whereRaw('LOWER(body) LIKE ?', [$pattern])
+                ->latest('id')
+                ->limit(10)
+                ->get();
 
-        return view('streams.index', compact('streams'));
+        return view('streams.index', compact('streams', 'commentResults', 'search'));
     }
 
     public function show(Stream $stream): View
     {
-        $cursor = (int) $stream->comments()
-            ->where('status', 'published')
-            ->max('id');
+        $canModerate = auth()->user()?->hasRole('moderator', 'admin') ?? false;
+        $visibleStatuses = $canModerate
+            ? ['published', 'pending_review', 'hidden']
+            : ['published', 'pending_review'];
+        $cursorQuery = $stream->comments()->whereIn('status', $visibleStatuses);
+        if (! $canModerate && auth()->check()) {
+            $cursorQuery->where(fn ($query) => $query->where('status', 'published')
+                ->orWhere(fn ($query) => $query->where('status', 'pending_review')->where('user_id', auth()->id())));
+        } elseif (! auth()->check()) {
+            $cursorQuery->where('status', 'published');
+        }
+        $cursor = (int) $cursorQuery->max('id');
         $moderationCursor = (int) ModerationLog::query()
             ->whereHas('comment', fn ($query) => $query->where('stream_id', $stream->id))
             ->max('id');
 
         $comments = $stream->comments()
             ->with('user:id,name')
-            ->where('status', 'published')
+            ->whereIn('status', $visibleStatuses)
+            ->when(! $canModerate, function ($query): void {
+                $query->where(function ($query): void {
+                    $query->where('status', 'published');
+                    if (auth()->check()) {
+                        $query->orWhere(fn ($query) => $query
+                            ->where('status', 'pending_review')
+                            ->where('user_id', auth()->id()));
+                    }
+                });
+            })
             ->orderByDesc('id')
             ->limit(100)
             ->get()
             ->reverse()
             ->values();
 
-        $ownPendingComments = auth()->check()
-            ? $stream->comments()
-                ->where('user_id', auth()->id())
-                ->where('status', 'pending_review')
-                ->orderBy('id')
-                ->get(['id', 'status', 'created_at'])
-            : collect();
-
-        $moderationQueue = auth()->user()?->hasRole('moderator', 'admin')
+        $moderationQueue = $canModerate
             ? $stream->comments()
                 ->with('user:id,name')
                 ->whereIn('status', ['pending_review', 'hidden'])
@@ -55,14 +87,23 @@ class StreamController extends Controller
                 ->limit(100)
                 ->get()
             : collect();
+        $moderationHistory = $canModerate
+            ? ModerationLog::query()
+                ->with(['actor:id,name', 'comment:id,stream_id,body'])
+                ->whereHas('comment', fn ($query) => $query->where('stream_id', $stream->id))
+                ->orderByDesc('id')
+                ->limit(100)
+                ->get()
+            : collect();
 
         return view('streams.show', compact(
             'stream',
             'comments',
-            'ownPendingComments',
             'moderationQueue',
+            'moderationHistory',
             'cursor',
             'moderationCursor',
+            'canModerate',
         ));
     }
 

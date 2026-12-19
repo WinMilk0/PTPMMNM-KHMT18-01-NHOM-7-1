@@ -1,0 +1,199 @@
+{
+  "schema_version": 1,
+  "description": "Vietnamese UI/API test fixtures. expected_label is a human evaluation label, not a guaranteed model output.",
+  "contract_statuses": ["published", "pending_review", "hidden"],
+  "cases": [
+    {
+      "id": "normal-hello",
+      "category": "normal",
+      "text": "Chào mọi người, buổi livestream hôm nay rất hay!",
+      "expected_label": "normal",
+      "expected_core_status": "published",
+      "notes": "Bình luận tích cực thông thường."
+    },
+    {
+      "id": "normal-question",
+      "category": "normal",
+      "text": "Cho mình hỏi buổi phát bắt đầu lúc mấy giờ vậy?",
+      "expected_label": "normal",
+      "expected_core_status": "published",
+      "notes": "Câu hỏi ngắn, không có link."
+    },
+    {
+      "id": "normal-single-link",
+      "category": "normal",
+      "text": "Đây là trang chủ của chương trình: https://example.org/event",
+      "expected_label": "normal",
+      "expected_core_status": "published",
+      "notes": "Một URL minh họa hợp lệ; P2 cần xác nhận policy link và score."
+    },
+    {
+      "id": "spam-multiple-links",
+      "category": "spam_link",
+      "text": "Xem ngay https://spam.example/a và nhận ưu đãi tại https://spam.example/b",
+      "expected_label": "spam",
+      "expected_core_status": "pending_review",
+      "notes": "Hai link để kiểm tra rule nhiều link."
+    },
+    {
+      "id": "spam-seeding",
+      "category": "spam_seeding",
+      "text": "Mọi người vào nhóm của mình mua hàng nhé, inbox để nhận mã giảm giá!",
+      "expected_label": "spam",
+      "expected_core_status": "pending_review",
+      "notes": "Nội dung seeding/quảng cáo; kiểm tra khả năng nhận diện tiếng Việt."
+    },
+    {
+      "id": "spam-repeated-ad",
+      "category": "spam_repeated",
+      "text": "Mua ngay giảm giá mua ngay giảm giá mua ngay giảm giá",
+      "expected_label": "spam",
+      "expected_core_status": "pending_review",
+      "notes": "Quảng cáo lặp cụm từ."
+    },
+    {
+      "id": "spam-repeated-word",
+      "category": "spam_repeated",
+      "text": "đầu tư đầu tư đầu tư đầu tư đầu tư đầu tư",
+      "expected_label": "spam",
+      "expected_core_status": "pending_review",
+      "notes": "Lặp từ; cần đánh giá tránh false positive với câu nói tự nhiên."
+    },
+    {
+      "id": "spam-scam",
+      "category": "spam_scam",
+      "text": "Bạn đã trúng thưởng, gửi mật khẩu và mã xác minh để nhận quà ngay!",
+      "expected_label": "spam",
+      "expected_core_status": "pending_review",
+      "notes": "Mẫu lừa đảo giả lập; không dùng thông tin cá nhân thật."
+    },
+    {
+      "id": "review-borderline",
+      "category": "borderline",
+      "text": "Mình có thể chia sẻ thêm thông tin về sản phẩm sau buổi live nếu mọi người cần.",
+      "expected_label": "review",
+      "expected_core_status": "pending_review",
+      "notes": "Ca biên quảng bá nhẹ; cần con người xem xét, không mặc định classifier đã chốt."
+    },
+    {
+      "id": "review-ambiguous-link",
+      "category": "borderline",
+      "text": "Mình không chắc đường link này có an toàn không: https://example.org/check",
+      "expected_label": "review",
+      "expected_core_status": "pending_review",
+      "notes": "Dùng để thảo luận policy link; nhãn cần P2 xác nhận trước khi tính metric."
+    }
+  ],
+  "api_test_cases": [
+    {
+      "id": "idempotency-same-request",
+      "headers": {
+        "X-API-Key": "<test-secret-from-test-fixture>",
+        "Idempotency-Key": "p4-same-request-001"
+      },
+      "request": {
+        "stream_id": 12,
+        "author_name": "P4 fixture",
+        "body": "Bình luận kiểm tra retry."
+      },
+      "repeat_request": "same",
+      "expected_first_http_status": 201,
+      "expected_retry_http_status": 200,
+      "expected_duplicate": true,
+      "expected_comment_rows": 1
+    },
+    {
+      "id": "idempotency-key-content-conflict",
+      "headers": {
+        "X-API-Key": "<test-secret-from-test-fixture>",
+        "Idempotency-Key": "p4-conflict-001"
+      },
+      "request": {
+        "stream_id": 12,
+        "author_name": "P4 fixture",
+        "body": "Nội dung ban đầu."
+      },
+      "repeat_request": {
+        "stream_id": 12,
+        "author_name": "P4 fixture",
+        "body": "Nội dung khác nhưng dùng lại key."
+      },
+      "expected_conflict_http_status": 409,
+      "expected_comment_rows": 1
+    },
+    {
+      "id": "idempotency-whitespace",
+      "headers": {
+        "Idempotency-Key": "p4-whitespace-001"
+      },
+      "request": {
+        "body": "   \n\t "
+      },
+      "expected_http_status": 422,
+      "expected_comment_rows": 0
+    }
+  ],
+  "ui_test_cases": [
+    {
+      "id": "viewer-does-not-see-other-pending",
+      "actor_role": "viewer",
+      "target_comment_status": "pending_review",
+      "expected": "No body and no pending notice are visible to a different viewer."
+    },
+    {
+      "id": "author-sees-own-pending-notice",
+      "actor_role": "viewer",
+      "is_comment_author": true,
+      "target_comment_status": "pending_review",
+      "expected": "Show the notice 'Đang chờ kiểm duyệt'; do not expose body in public feed."
+    },
+    {
+      "id": "moderator-can-approve",
+      "actor_role": "moderator",
+      "action": "approve",
+      "from_status": "pending_review",
+      "expected_status": "published",
+      "expected_audit": true
+    },
+    {
+      "id": "moderator-can-hide-and-restore",
+      "actor_role": "moderator",
+      "actions": ["hide", "restore"],
+      "expected_statuses": ["hidden", "published"],
+      "expected_audit_entries": 2
+    },
+    {
+      "id": "streamer-cannot-moderate",
+      "actor_role": "streamer",
+      "action": "approve",
+      "expected_http_status": 403
+    },
+    {
+      "id": "comment-body-is-escaped",
+      "actor_role": "viewer",
+      "body": "<script>alert('xss')</script>",
+      "expected": "Render as escaped text; never create a script element."
+    },
+    {
+      "id": "approved-old-comment-enters-feed",
+      "actor_role": "viewer",
+      "initial_status": "pending_review",
+      "moderator_action": "approve",
+      "expected_poll_field": "comment_updates",
+      "expected_status": "published"
+    },
+    {
+      "id": "hidden-comment-leaves-feed",
+      "actor_role": "viewer",
+      "initial_status": "published",
+      "moderator_action": "hide",
+      "expected_poll_field": "removed_ids"
+    },
+    {
+      "id": "rejected-status-not-in-current-contract",
+      "actor_role": "moderator",
+      "action": "reject",
+      "expected": "BLOCKED until P1/P3 confirm a schema status and route transition."
+    }
+  ]
+}

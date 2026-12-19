@@ -5,6 +5,8 @@ use App\Http\Controllers\Auth\AuthenticatedSessionController;
 use App\Http\Controllers\Auth\RegisteredUserController;
 use App\Http\Controllers\CommentController;
 use App\Http\Controllers\ModerationController;
+use App\Http\Controllers\ModerationHealthController;
+use App\Http\Controllers\ModerationHistoryController;
 use App\Http\Controllers\ModerationQueueController;
 use App\Http\Controllers\StreamController;
 use Illuminate\Support\Facades\Route;
@@ -16,6 +18,9 @@ Route::get('/streams/{stream}', [StreamController::class, 'show'])->name('stream
 Route::get('/streams/{stream}/comments', [CommentController::class, 'poll'])
     ->middleware('throttle:120,1')
     ->name('streams.comments.poll');
+Route::get('/moderation/health', [ModerationHealthController::class, 'show'])
+    ->middleware('throttle:30,1')
+    ->name('moderation.health');
 
 Route::middleware('guest')->group(function (): void {
     Route::get('/register', [RegisteredUserController::class, 'create'])->name('register');
@@ -29,6 +34,8 @@ Route::middleware('guest')->group(function (): void {
 Route::middleware('auth')->group(function (): void {
     Route::post('/logout', [AuthenticatedSessionController::class, 'destroy'])->name('logout');
     Route::get('/moderation', [ModerationQueueController::class, 'index'])->name('moderation.index');
+    Route::get('/moderation/comments/{comment}/history', [ModerationHistoryController::class, 'show'])
+        ->name('moderation.comments.history');
     Route::get('/admin/statistics', [AdminStatisticsController::class, 'index'])->name('admin.statistics');
     Route::post('/streams/{stream}/comments', [CommentController::class, 'store'])
         ->middleware('throttle:30,1')
