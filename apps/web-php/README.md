@@ -65,6 +65,9 @@ deploying. Public demo media URLs are used for the seed streams.
 - `ModerationClientInterface` selects `MockModerationClient` or
   `HttpModerationClient` with `MODERATION_DRIVER`; transport and
   invalid-response failures fail closed to `pending_review`/`fallback_pending`.
+- Moderation is synchronous. Retrying a comment with the same idempotency key
+  returns its stored status without creating another comment or resending it
+  to the AI service; a timed-out decision remains for manual review.
 - Filterable moderation queue at `/moderation`, with comment action history
   and audit logs for approve/hide/restore actions.
 - Admin-only statistics at `/admin/statistics`.

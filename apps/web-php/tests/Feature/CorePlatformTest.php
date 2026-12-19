@@ -534,6 +534,47 @@ class CorePlatformTest extends TestCase
         $this->assertDatabaseCount('comments', 0);
     }
 
+    public function test_external_api_fails_closed_on_ai_timeout_and_retry_does_not_duplicate(): void
+    {
+        ApiClient::create([
+            'name' => 'Timeout partner',
+            'key_hash' => hash('sha256', 'timeout-external-key'),
+            'is_active' => true,
+        ]);
+        Http::fake([
+            'http://127.0.0.1:8001/v1/moderate' => Http::failedConnection('Simulated AI timeout'),
+        ]);
+        $streamer = User::factory()->create(['role' => 'streamer']);
+        $stream = $this->stream($streamer);
+        $payload = [
+            'stream_id' => $stream->id,
+            'author_name' => 'Timeout partner',
+            'body' => 'A comment kept for manual review',
+        ];
+
+        $this->withHeader('X-API-Key', 'timeout-external-key')
+            ->withHeader('Idempotency-Key', 'external-timeout-retry')
+            ->postJson(route('api.v1.external.comments.store'), $payload)
+            ->assertCreated()
+            ->assertJsonPath('comment.status', 'pending_review')
+            ->assertJsonPath('duplicate', false);
+
+        $this->withHeader('X-API-Key', 'timeout-external-key')
+            ->withHeader('Idempotency-Key', 'external-timeout-retry')
+            ->postJson(route('api.v1.external.comments.store'), $payload)
+            ->assertOk()
+            ->assertJsonPath('comment.status', 'pending_review')
+            ->assertJsonPath('duplicate', true);
+
+        Http::assertSentCount(1);
+        $this->assertDatabaseCount('comments', 1);
+        $this->assertDatabaseHas('comments', [
+            'idempotency_key' => 'external-timeout-retry',
+            'status' => 'pending_review',
+            'moderation_source' => 'fallback_pending',
+        ]);
+    }
+
     public function test_moderation_queue_filters_comments_and_is_role_restricted(): void
     {
         $streamer = User::factory()->create(['role' => 'streamer']);
@@ -577,6 +618,39 @@ class CorePlatformTest extends TestCase
             ->assertSee('Filtered pending comment')
             ->assertDontSee('Old pending comment')
             ->assertDontSee('Comment outside filter');
+    }
+
+    public function test_moderation_action_returns_to_the_queue_with_active_filters(): void
+    {
+        $streamer = User::factory()->create(['role' => 'streamer']);
+        $moderator = User::factory()->create(['role' => 'moderator']);
+        $stream = $this->stream($streamer);
+        $comment = Comment::create([
+            'stream_id' => $stream->id,
+            'body' => 'A pending comment to approve',
+            'status' => 'pending_review',
+            'moderation_source' => 'fallback_pending',
+            'idempotency_key' => 'filtered-action-pending',
+        ]);
+        $queueUrl = route('moderation.index', [
+            'stream_id' => $stream->id,
+            'status' => 'pending_review',
+            'from' => today()->toDateString(),
+            'to' => today()->toDateString(),
+        ]);
+
+        $this->actingAs($moderator)
+            ->patch(
+                route('moderation.comments.update', [$comment, 'approve']),
+                ['reason' => 'Verified'],
+                ['Referer' => $queueUrl],
+            )
+            ->assertRedirect($queueUrl);
+
+        $this->assertDatabaseHas('comments', [
+            'id' => $comment->id,
+            'status' => 'published',
+        ]);
     }
 
     public function test_admin_statistics_are_not_available_to_moderators(): void
