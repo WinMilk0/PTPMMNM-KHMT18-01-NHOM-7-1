@@ -22,8 +22,8 @@ class MockModerationClient implements ModerationClientInterface
         $score = $isSpam ? 0.92 : 0.05;
 
         return new ModerationDecision(
-            status: $score >= $payload['threshold'] ? 'pending_review' : 'published',
             spamScore: $score,
+            label: $isSpam ? 'spam' : 'normal',
             reason: $isSpam ? 'Mock moderation detected a spam pattern.' : null,
         );
     }

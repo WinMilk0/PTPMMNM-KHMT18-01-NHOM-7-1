@@ -28,12 +28,21 @@ class HttpModerationClient implements ModerationClientInterface
             throw new \UnexpectedValueException('AI moderation service returned invalid JSON.');
         }
 
-        $status = $body['status'] ?? null;
         $spamScore = $body['spam_score'] ?? null;
+        $label = $body['label'] ?? null;
         $reason = $body['reason'] ?? null;
 
-        if (! in_array($status, ['published', 'pending_review'], true)) {
-            throw new \UnexpectedValueException('AI moderation service returned an invalid status.');
+        if (array_key_exists('status', $body)
+            && ! in_array($body['status'], ['published', 'pending_review'], true)) {
+            throw new \UnexpectedValueException('AI moderation service returned an invalid legacy status.');
+        }
+
+        if ($label !== null && ! in_array($label, ['normal', 'spam', 'review'], true)) {
+            throw new \UnexpectedValueException('AI moderation service returned an invalid label.');
+        }
+
+        if ($label === null && ! array_key_exists('status', $body)) {
+            throw new \UnexpectedValueException('AI moderation service response is missing its label.');
         }
 
         if (! is_int($spamScore) && ! is_float($spamScore)) {
@@ -50,8 +59,8 @@ class HttpModerationClient implements ModerationClientInterface
         }
 
         return new ModerationDecision(
-            status: $status,
             spamScore: $spamScore,
+            label: $label,
             reason: $reason,
         );
     }

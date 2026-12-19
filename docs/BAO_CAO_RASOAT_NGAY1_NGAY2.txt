@@ -1,0 +1,148 @@
+BÁO CÁO RÀ SOÁT TIẾN ĐỘ NGÀY 1 VÀ NGÀY 2
+Dự án: Spam Comment Moderation System (Livestream Moderation)
+Thời điểm rà soát: 2026-12-19
+
+KẾT LUẬN
+
+Rà soát chỉ đọc: không sửa code, chạy migration/seed hay ghi vào DB. Repo đang
+ở nhánh main, có 4 file chưa commit (181 additions, 16 deletions);
+git diff --check sạch. PHPUnit đã đạt 27 tests / 145 assertions khi chạy trực
+tiếp với SQLite extensions trong phiên làm việc trước. Chỉ có một script đọc
+fixture để tái tính FN/FP.
+
+TIẾN ĐỘ THEO THÀNH VIÊN
+
+Thành viên | Ngày | Hạng mục | Trạng thái | Bằng chứng
+
+P1 | 1 | Schema lõi, migrations, seed 4 role, api_clients, contract | DONE
+Bằng chứng:
+  apps/web-php/database/migrations/0001_01_01_000000_create_users_table.php:14
+  apps/web-php/database/migrations/2026_12_18_000002_create_comments_table.php:9
+  docs/CONTRACT.md:48
+
+P1 | 1 | Auth/RBAC, chủ phòng và ngưỡng, feed/polling | DONE
+Bằng chứng:
+  apps/web-php/app/Policies/StreamPolicy.php:10
+  apps/web-php/app/Http/Controllers/StreamController.php:147
+  tests: test_self_registration_always_assigns_viewer_role,
+         test_streamer_cannot_edit_another_stream, polling tests
+  apps/web-php/tests/Feature/CorePlatformTest.php:53
+
+P1 | 1 | Xác nhận Neon đang dùng đúng nhánh | NEED_CONFIRM
+Bằng chứng: .env local được Git ignore và đã kiểm tra chỉ ở mức đã che secret:
+đang trỏ dev/test. Tuy nhiên docs/P4_DAY1_UI_TEST_GATE.md:8 ghi kiểm tra
+production; cần thống nhất và cập nhật tài liệu.
+
+P1 | 2 | HTTP moderation, timeout/fallback, log quyết định, idempotency | PARTIAL
+Bằng chứng:
+  apps/web-php/app/Services/HttpModerationClient.php:14
+  apps/web-php/app/Services/CommentModerationService.php:41
+  tests fallback/retry/log trong apps/web-php/tests/Feature/CorePlatformTest.php:462
+Có smoke E2E thủ công trong phiên trước, nhưng không có test E2E
+Neon-FastAPI được commit.
+
+P2 | 1 | FastAPI /v1/moderate, /health, giả lập lỗi và threshold | PARTIAL
+Bằng chứng:
+  apps/ai-service/main.py:134
+Endpoint và simulation có; scoring hiện là lexicon/rules, chưa có bằng chứng
+mô hình phân loại được kiểm thử. Không có thư mục test Python.
+
+P2 | 2 | Ngưỡng, input biên, quyết định status và đánh giá FN/FP | PARTIAL / BLOCKED
+Bằng chứng:
+  apps/ai-service/main.py:31
+  apps/ai-service/main.py:110
+  docs/P4_DAY1_UI_TEST_GATE.md:124
+AI đang áp threshold và trả status; điều này lệch quy ước mới là Laravel quyết
+định từ spam_score/nhãn. Fixture metric tái chạy được: n=8, ngưỡng 0.60 có
+FN=2, FP=0.
+
+P3 | 1 | api_clients, API key hash, API ngoài và audit schema | DONE
+Bằng chứng:
+  apps/web-php/app/Http/Controllers/ExternalCommentController.php:20
+  apps/web-php/routes/api.php:6
+Chỉ lưu SHA-256 hash, có rate limit.
+
+P3 | 2 | Retry/idempotency, moderation log, không lộ raw API key | PARTIAL
+Bằng chứng: Web/external API kiểm tra key trùng payload và ghi audit; có tests
+retry/fallback. Chưa thấy test cạnh tranh đồng thời hoặc assertion riêng chứng
+minh raw API key không xuất hiện trong log/response.
+
+P4 | 1 | Đối chiếu contract, wireframe, fixture JSON | DONE
+Bằng chứng:
+  docs/P4_DAY1_UI_TEST_GATE.md:17
+  datasets/p4_moderation_fixtures.json:1
+
+P4 | 2 | Watch/chat, dark/light, filter, drawer, polling, RBAC | PARTIAL
+Bằng chứng:
+  apps/web-php/resources/views/streams/show.blade.php:26
+  apps/web-php/public/css/app.css:203
+Có 2 cột responsive, theme, cursor polling, thao tác/log theo role. Còn các
+lỗi/gap dưới đây.
+
+P4 | 2 | UI test, dataset provenance, README/Release | PARTIAL / MISSING
+Bằng chứng: PHP feature tests có; không có browser/UI hoặc Python test runner.
+Fixture chưa ghi nguồn/license. Không có docs/README.md và repo không có git
+tag; GitHub Release/PR cần xác nhận bên ngoài.
+
+ĐIỂM LỆCH VÀ RỦI RO
+
+1. Mâu thuẫn contract lớn nhất:
+   docs/CONTRACT.md:25 cho AI trả status; apps/ai-service/main.py:110 tự so
+   threshold và quyết định published/pending_review; Laravel nhận status đó.
+   Quy ước mới lại yêu cầu P2 trả score/nhãn, P1 quyết định ở Laravel.
+   P1/P2 cần chốt contract trước khi xem là hoàn tất. Hiện service không trả
+   nhãn riêng.
+
+2. Chất lượng AI chưa đủ để chốt production:
+   Rule lexicon chủ yếu tiếng Anh; fixture tiếng Việt bỏ lọt seeding và scam ở
+   ngưỡng 0.60. Đây chỉ là kết quả fixture nhỏ, không phải production benchmark.
+   FastAPI chỉ yêu cầu text có độ dài tối thiểu 1 nên chuỗi toàn khoảng trắng
+   vẫn hợp lệ nếu gọi trực tiếp.
+
+3. Seed production nguy hiểm:
+   apps/web-php/database/seeders/DatabaseSeeder.php:27 tạo tài khoản mẫu bằng
+   mật khẩu cố định đã công bố trong apps/web-php/README.md:52. README có cảnh
+   báo, nhưng chưa có guard ngăn seed lên production.
+
+4. Gate DB có thể gây nhầm nhánh:
+   Tài liệu ghi production, trong khi .env cục bộ bị ignore và được xác nhận ở
+   dev/test trong lần vận hành trước. Không có URL/secret bị commit, nhưng cần
+   sửa nhãn branch trong gate để tránh thao tác nhầm.
+
+5. UI chưa hoàn chỉnh:
+   HLS chỉ gắn trực tiếp vào video; không có hls.js trong app nên HLS không phát
+   trên nhiều trình duyệt Chromium.
+   Threshold là input number, chưa phải slider.
+   apps/web-php/resources/views/layouts/app.blade.php:91 có hai form
+   "Đăng xuất" trùng trong mobile nav.
+   Drawer dùng transform để đóng nhưng chưa loại control khỏi tab order khi
+   đóng.
+
+6. Ranh giới P4/P1:
+   Commit UI 5bb40f1 cũng sửa controllers/routes; cần review chéo để xác nhận
+   thay đổi backend được P1 chấp thuận. Diff hiện tại có 4 file chưa commit,
+   gồm CommentController, CommentModerationService, CorePlatformTest và layout;
+   không có PR evidence trong repo nên không thể quy trách nhiệm các thay đổi
+   chưa commit.
+
+7. Trạng thái persistence:
+   Test PHP dùng Http::fake, không thay thế test chạy FastAPI thật. Smoke E2E
+   đã chạy thủ công trước đó nhưng không có kịch bản tái lập trong repository.
+
+VIỆC ƯU TIÊN ĐỂ CHỐT NGÀY 1-2
+
+1. P1 + P2: Chốt payload/response: P2 trả score/nhãn; P1 áp threshold và ánh xạ
+   sang published hoặc pending_review; không tự động hidden. Cập nhật contract
+   và test theo quyết định đó.
+
+2. P1: Thống nhất branch Neon trong docs/P4_DAY1_UI_TEST_GATE.md; thêm biện
+   pháp ngăn seed user/password mẫu lên production.
+
+3. P2 + P4: Thêm test cho FastAPI input biên và PHP-FastAPI integration; ghi rõ
+   fixture tự tạo hay nguồn/license và giới hạn của FN/FP.
+
+4. P3: Bổ sung test về raw API-key không rò rỉ và retry đồng thời; lưu bằng
+   chứng E2E không chứa secret.
+
+5. P4: Xử lý HLS playback, mobile logout trùng, drawer accessibility; xác nhận
+   slider có bắt buộc. Chốt README/Release sau khi hoàn tất.

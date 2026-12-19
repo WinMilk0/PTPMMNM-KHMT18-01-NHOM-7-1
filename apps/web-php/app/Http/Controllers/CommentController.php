@@ -32,18 +32,23 @@ class CommentController extends Controller
             ], 422);
         }
 
+        $body = trim($validated['body']);
         $comment = Comment::firstOrCreate(
             ['idempotency_key' => $key],
             [
                 'stream_id' => $stream->id,
                 'user_id' => $request->user()->id,
-                'body' => trim($validated['body']),
+                'body' => $body,
                 'status' => 'pending_review',
                 'moderation_source' => 'fallback_pending',
             ],
         );
 
-        if ($comment->stream_id !== $stream->id || $comment->user_id !== $request->user()->id) {
+        if (
+            $comment->stream_id !== $stream->id
+            || $comment->user_id !== $request->user()->id
+            || $comment->body !== $body
+        ) {
             return response()->json([
                 'message' => 'Idempotency-Key đã được sử dụng cho một yêu cầu khác.',
             ], 409);

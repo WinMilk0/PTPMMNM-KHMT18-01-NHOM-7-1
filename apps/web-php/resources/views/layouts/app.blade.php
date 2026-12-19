@@ -44,7 +44,7 @@
 
         <div class="topbar-actions">
             <div class="connection-badges" aria-label="Trạng thái dịch vụ">
-                @if (isset($stream))
+                @if (request()->routeIs('streams.show') && isset($stream))
                     <span class="connection-badge {{ $stream->is_live ? 'is-live' : '' }}" id="global-live-connection"
                         data-state="{{ $stream->is_live ? 'connected' : 'disconnected' }}" aria-label="Trạng thái livestream">
                         <span class="status-dot"></span><span id="global-live-connection-label">{{ $stream->is_live ? 'ĐANG LIVE' : 'OFFLINE' }}</span>

@@ -21,21 +21,30 @@ Request:
 `comment_id` and `stream_id` are database integer IDs. `author_id` is nullable
 for comments submitted by an external API client.
 `recent_hashes` contains hashes only, never raw recent comment text.
+`threshold` is included as analysis context for older service versions; the AI
+service must not choose a database status.
 
 Successful response:
 
 ```json
 {
-  "status": "published",
   "spam_score": 0.08,
+  "label": "normal",
   "reason": null
 }
 ```
 
-`status` is `published` or `pending_review`; `spam_score` is a number from 0
-through 1; `reason` is an optional human-readable explanation. Invalid
-responses, timeouts, or unavailable AI service must not publish a comment
-without a decision: the web application stores it as `pending_review` with
+`spam_score` is a number from 0 through 1. `label` is an analysis label:
+`normal`, `spam`, or `review`; `reason` is an optional human-readable
+explanation. Laravel compares `spam_score` with the stream's current
+`spam_threshold`: scores below the threshold become `published`, and scores at
+or above it become `pending_review`. AI results never set `hidden`.
+
+During migration, Laravel accepts the legacy `status` field (`published` or
+`pending_review`) when `label` is absent, but validates and ignores that field;
+the score and Laravel threshold remain authoritative. Invalid/missing scores,
+invalid labels or legacy statuses, timeouts, and unavailable AI service fail
+closed: the web application stores the comment as `pending_review` with
 `moderation_source=fallback_pending`.
 
 The Laravel `ModerationClientInterface` is the integration seam. Select the

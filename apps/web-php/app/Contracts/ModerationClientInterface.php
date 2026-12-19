@@ -8,6 +8,9 @@ interface ModerationClientInterface
 {
     /**
      * @param  array{comment_id: int, stream_id: int, author_id: ?int, text: string, threshold: float, recent_hashes: list<string>}  $payload
+     *
+     * The AI returns analysis only. Laravel applies the stream threshold and
+     * decides the persisted status.
      */
     public function moderate(array $payload): ModerationDecision;
 }

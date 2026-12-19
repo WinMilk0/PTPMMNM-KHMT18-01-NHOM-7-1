@@ -7,11 +7,18 @@ use App\Models\Stream;
 use App\Models\User;
 use Illuminate\Database\Seeder;
 use Illuminate\Support\Facades\Hash;
+use RuntimeException;
 
 class DatabaseSeeder extends Seeder
 {
     public function run(): void
     {
+        if (app()->environment('production') && ! config('app.allow_demo_seeding')) {
+            throw new RuntimeException(
+                'Demo seeding is disabled in production. Set ALLOW_DEMO_SEEDING=true only for an explicitly approved run.'
+            );
+        }
+
         $accounts = [
             ['name' => 'Platform Admin', 'email' => 'admin@example.com', 'role' => 'admin'],
             ['name' => 'Moderator One', 'email' => 'moderator@example.com', 'role' => 'moderator'],

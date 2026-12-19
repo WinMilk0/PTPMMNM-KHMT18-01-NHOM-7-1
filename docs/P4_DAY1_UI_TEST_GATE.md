@@ -5,12 +5,12 @@
 Tài liệu này chuẩn bị phần UI/kiểm thử của P4, không tích hợp hoặc gọi FastAPI thật. Đối chiếu được thực hiện với:
 
 - Laravel migrations, routes, policies, views và `docs/CONTRACT.md` trong repo.
-- Neon project `fragrant-king-41800752`, nhánh `production`, database `Streaming_db`, schema `public` (đọc catalog; không đọc dữ liệu người dùng hay thay đổi DB).
+- Cấu hình Neon dev/test cho `Streaming_db`, schema `public` (chỉ đối chiếu catalog; không đọc dữ liệu người dùng hay thay đổi DB). Không dùng tài liệu này làm xác nhận trạng thái production.
 - Fixture mẫu tại [`../datasets/p4_moderation_fixtures.json`](../datasets/p4_moderation_fixtures.json).
 
 ### Migration và bảng đang có trên Neon
 
-Neon ghi nhận bảy Laravel migrations: `create_users_table`, `create_cache_table`, `create_jobs_table`, `create_streams_table`, `create_comments_table`, `create_moderation_logs_table`, `create_api_clients_table` (đều batch 1).
+Catalog nhánh dev/test ghi nhận bảy Laravel migrations: `create_users_table`, `create_cache_table`, `create_jobs_table`, `create_streams_table`, `create_comments_table`, `create_moderation_logs_table`, `create_api_clients_table` (đều batch 1).
 
 Các bảng lõi `users`, `streams`, `comments`, `moderation_logs`, `api_clients` cùng bảng `migrations`, `sessions`, `cache`, `cache_locks`, `jobs`, `job_batches`, `failed_jobs` hiện có trong `public`. Không thấy bảng `external_api_clients`.
 
@@ -53,7 +53,7 @@ Request theo `docs/CONTRACT.md` và schema FastAPI hiện tại:
 }
 ```
 
-`author_id` có thể `null` với comment ngoài. Response hiện cho phép status `published` hoặc `pending_review`, `spam_score` 0–1, `reason` nullable. Đây không phải enum UI mở rộng `approved/rejected`.
+`author_id` có thể `null` với comment ngoài. Contract hiện yêu cầu response có `spam_score` 0–1, `label` (`normal`, `spam`, `review`) và `reason` nullable. Laravel tự so sánh score với `streams.spam_threshold` để lưu `published` hoặc `pending_review`; AI không quyết định status và không thể tự đặt `hidden`. Response FastAPI cũ có `status` vẫn được chấp nhận chuyển tiếp, nhưng Laravel kiểm tra rồi bỏ qua field đó.
 
 ### API comment ngoài
 
@@ -151,7 +151,7 @@ chưa xác nhận.
 
 | Phụ thuộc | Trạng thái | Bằng chứng / câu hỏi cần chốt |
 |---|---|---|
-| **P1 — Core/DB** | **READY** cho role/schema nền; **NEED_CONFIRM** cho enum và tên bảng | Neon `production` đã có migrations lõi và các bảng `users`, `streams`, `comments`, `moderation_logs`, `api_clients`; role check constraint đủ bốn role. P1 xác nhận giúp: có giữ `published` (UI label “Đã duyệt”) và không hỗ trợ `rejected` trong scope, hay cần migration/action mới? Có giữ `api_clients` hay đổi thành `external_api_clients`? |
+| **P1 — Core/DB** | **READY** cho role/schema nền; **NEED_CONFIRM** cho enum và tên bảng | Neon `dev/test` đã có migrations lõi và các bảng `users`, `streams`, `comments`, `moderation_logs`, `api_clients`; role check constraint đủ bốn role. P1 xác nhận giúp: có giữ `published` (UI label “Đã duyệt”) và không hỗ trợ `rejected` trong scope, hay cần migration/action mới? Có giữ `api_clients` hay đổi thành `external_api_clients`? |
 | **P2 — AI/FastAPI** | **NEED_CONFIRM** | Request/response contract và threshold đã có. Cần xác nhận `/health`, model/rule/dataset được dùng ở Ngày 2 và gửi báo cáo FN/FP cùng threshold đề xuất. Những ca biên trong fixture là dữ liệu đánh giá, không phải kết quả đã đo. |
 | **P3 — Moderation/Client** | **READY** cho các action hiện hành; **NEED_CONFIRM** nếu cần rejected | Có HTTP client/fallback, queue/filter, audit và external API trong code. Xác nhận retry/idempotency giữ nguyên hành vi; chốt action/enum nếu “từ chối” là yêu cầu bắt buộc; xác nhận API/UI dùng `api_clients`. |
 | **P4 — UI/Test** | **READY** cho wireframe và fixture bám core; **BLOCKED** cho filter/action `rejected` | Có thể dựng/test UI với ba status core ngay. Không thể test thực tế trạng thái `rejected` trước khi P1/P3 quyết định schema và route. |
@@ -164,7 +164,7 @@ chưa xác nhận.
 
 ## 7. Giả định và giới hạn
 
-- Dữ liệu Neon được quan sát ở branch `production`, database `Streaming_db`, schema `public`; không ghi dữ liệu, không chạy migration/seed trong lần đối chiếu.
+- Đối chiếu Neon trong tài liệu này áp dụng cho branch `dev/test`, database `Streaming_db`, schema `public`; không khẳng định trạng thái production và không chạy migration/seed.
 - Laravel migrations và `docs/CONTRACT.md` là contract code hiện tại; trạng thái “đã duyệt” được hiểu là status backend `published` cho tới khi P1 xác nhận khác.
 - Không tạo migration để đổi enum hoặc rename bảng trong nhiệm vụ P4 Ngày 1.
 - Fixture tiếng Việt là dữ liệu kiểm thử do nhóm soạn, chưa phải dataset được đánh giá giấy phép/nguồn ngoài; nếu thêm UCI SMS hoặc corpus khác, P4 cần ghi nguồn, phiên bản và license trước khi phát hành.

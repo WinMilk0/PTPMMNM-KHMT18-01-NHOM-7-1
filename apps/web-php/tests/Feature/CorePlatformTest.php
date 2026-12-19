@@ -13,6 +13,7 @@ use App\Services\MockModerationClient;
 use Database\Seeders\DatabaseSeeder;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\Http;
+use Illuminate\Support\Facades\Log;
 use Tests\TestCase;
 
 class CorePlatformTest extends TestCase
@@ -33,6 +34,30 @@ class CorePlatformTest extends TestCase
         }
     }
 
+    public function test_database_seeder_refuses_to_create_demo_accounts_in_production(): void
+    {
+        $this->app['env'] = 'production';
+
+        try {
+            app(DatabaseSeeder::class)->run();
+            $this->fail('Production demo seeding should be blocked by default.');
+        } catch (\RuntimeException $exception) {
+            $this->assertStringContainsString('Demo seeding is disabled in production', $exception->getMessage());
+        }
+
+        $this->assertDatabaseCount('users', 0);
+    }
+
+    public function test_database_seeder_allows_an_explicit_production_override(): void
+    {
+        $this->app['env'] = 'production';
+        config(['app.allow_demo_seeding' => true]);
+
+        app(DatabaseSeeder::class)->run();
+
+        $this->assertDatabaseCount('users', 4);
+    }
+
     public function test_mock_moderation_client_can_run_without_fastapi(): void
     {
         config(['services.moderation.driver' => 'mock']);
@@ -45,8 +70,8 @@ class CorePlatformTest extends TestCase
             'threshold' => 0.60,
         ]);
 
-        $this->assertSame('pending_review', $decision->status);
         $this->assertSame(0.92, $decision->spamScore);
+        $this->assertSame('spam', $decision->label);
     }
 
     public function test_self_registration_always_assigns_viewer_role(): void
@@ -98,7 +123,20 @@ class CorePlatformTest extends TestCase
             ->assertOk()
             ->assertJsonPath('duplicate', true);
 
+        $this->withHeader('Idempotency-Key', 'retry-key-1')
+            ->postJson(route('streams.comments.store', $stream), ['body' => 'Changed content'])
+            ->assertConflict();
+
+        Http::assertSentCount(1);
         $this->assertDatabaseCount('comments', 1);
+        $this->assertDatabaseCount('moderation_logs', 1);
+        $this->assertDatabaseHas('moderation_logs', [
+            'comment_id' => Comment::query()->value('id'),
+            'action' => 'ai_moderate',
+            'old_status' => 'pending_review',
+            'new_status' => 'published',
+            'actor_id' => null,
+        ]);
     }
 
     public function test_spam_pattern_is_held_for_moderation(): void
@@ -119,6 +157,54 @@ class CorePlatformTest extends TestCase
             'status' => 'pending_review',
             'moderation_source' => 'ai',
         ]);
+        $comment = Comment::where('idempotency_key', 'spam-pattern-comment')->firstOrFail();
+        $this->assertDatabaseHas('moderation_logs', [
+            'comment_id' => $comment->id,
+            'action' => 'ai_moderate',
+            'old_status' => 'pending_review',
+            'new_status' => 'pending_review',
+            'new_reason' => 'AI label: spam. Mock moderation detected a spam pattern.',
+        ]);
+    }
+
+    public function test_obvious_spam_is_held_by_ai_then_hidden_by_moderator_with_both_audit_logs(): void
+    {
+        $this->fakeModerationService();
+
+        $viewer = User::factory()->create(['role' => 'viewer']);
+        $moderator = User::factory()->create(['role' => 'moderator']);
+        $stream = $this->stream($viewer);
+
+        $this->actingAs($viewer)
+            ->withHeader('Idempotency-Key', 'obvious-spam-human-hide')
+            ->postJson(route('streams.comments.store', $stream), ['body' => 'free money click here'])
+            ->assertCreated()
+            ->assertJsonPath('comment.status', 'pending_review');
+
+        $comment = Comment::where('idempotency_key', 'obvious-spam-human-hide')->firstOrFail();
+        $this->actingAs($moderator)
+            ->patch(route('moderation.comments.update', [$comment, 'hide']), ['reason' => 'Confirmed spam'])
+            ->assertRedirect();
+
+        $this->assertDatabaseHas('comments', [
+            'id' => $comment->id,
+            'status' => 'hidden',
+            'moderation_source' => 'manual',
+        ]);
+        $this->assertDatabaseHas('moderation_logs', [
+            'comment_id' => $comment->id,
+            'action' => 'ai_moderate',
+            'new_status' => 'pending_review',
+        ]);
+        $this->assertDatabaseHas('moderation_logs', [
+            'comment_id' => $comment->id,
+            'actor_id' => $moderator->id,
+            'action' => 'hide',
+            'old_status' => 'pending_review',
+            'new_status' => 'hidden',
+            'new_reason' => 'Confirmed spam',
+        ]);
+        $this->assertDatabaseCount('moderation_logs', 2);
     }
 
     public function test_pending_comments_are_private_and_can_be_moderated(): void
@@ -375,6 +461,18 @@ class CorePlatformTest extends TestCase
             ->assertDontSee('A searchable private phrase');
     }
 
+    public function test_stream_list_does_not_show_a_live_status_for_the_last_loop_item(): void
+    {
+        $streamer = User::factory()->create(['role' => 'streamer']);
+        $this->stream($streamer);
+        $offlineStream = $this->stream($streamer);
+        $offlineStream->forceFill(['is_live' => false])->save();
+
+        $this->get(route('streams.index'))
+            ->assertOk()
+            ->assertDontSee('id="global-live-connection"', false);
+    }
+
     public function test_moderation_health_badge_reports_mock_driver_without_calling_fastapi(): void
     {
         config(['services.moderation.driver' => 'mock']);
@@ -387,13 +485,15 @@ class CorePlatformTest extends TestCase
 
     public function test_moderation_client_failures_leave_comments_pending(): void
     {
+        Log::spy();
+
         $viewer = User::factory()->create(['role' => 'viewer']);
         $stream = $this->stream($viewer);
         $this->app->instance(ModerationClientInterface::class, new class implements ModerationClientInterface
         {
             public function moderate(array $payload): ModerationDecision
             {
-                throw new \RuntimeException('AI service unavailable');
+                throw new \RuntimeException('private-provider-token-must-not-be-logged');
             }
         });
 
@@ -401,21 +501,36 @@ class CorePlatformTest extends TestCase
             ->withHeader('Idempotency-Key', 'moderation-timeout')
             ->postJson(route('streams.comments.store', $stream), ['body' => 'A safe comment'])
             ->assertCreated()
-            ->assertJsonPath('comment.status', 'pending_review');
+            ->assertJsonPath('comment.status', 'pending_review')
+            ->assertJsonPath('moderation_fallback', true)
+            ->assertDontSee('private-provider-token-must-not-be-logged');
 
         $this->assertDatabaseHas('comments', [
             'idempotency_key' => 'moderation-timeout',
             'status' => 'pending_review',
             'moderation_source' => 'fallback_pending',
         ]);
+        $comment = Comment::where('idempotency_key', 'moderation-timeout')->firstOrFail();
+        $this->assertDatabaseHas('moderation_logs', [
+            'comment_id' => $comment->id,
+            'action' => 'fallback_pending',
+            'old_status' => 'pending_review',
+            'new_status' => 'pending_review',
+        ]);
+        Log::shouldHaveReceived('warning')
+            ->once()
+            ->with('AI moderation failed; comment held for manual review.', [
+                'comment_id' => $comment->id,
+                'exception_type' => \RuntimeException::class,
+            ]);
     }
 
     public function test_http_moderation_client_publishes_a_valid_decision(): void
     {
         Http::fake([
             'http://127.0.0.1:8001/v1/moderate' => Http::response([
-                'status' => 'published',
                 'spam_score' => 0.08,
+                'label' => 'normal',
                 'reason' => null,
             ], 200),
         ]);
@@ -437,6 +552,61 @@ class CorePlatformTest extends TestCase
             'idempotency_key' => 'http-moderation-published',
             'status' => 'published',
             'moderation_source' => 'ai',
+        ]);
+        $comment = Comment::where('idempotency_key', 'http-moderation-published')->firstOrFail();
+        $this->assertDatabaseHas('moderation_logs', [
+            'comment_id' => $comment->id,
+            'action' => 'ai_moderate',
+            'old_status' => 'pending_review',
+            'new_status' => 'published',
+            'new_reason' => 'AI label: normal',
+        ]);
+    }
+
+    public function test_laravel_applies_the_threshold_and_never_uses_ai_status_to_hide_comments(): void
+    {
+        Http::fake([
+            'http://127.0.0.1:8001/v1/moderate' => Http::sequence()
+                ->push([
+                    'status' => 'published',
+                    'spam_score' => 0.90,
+                    'label' => 'spam',
+                    'reason' => 'High spam likelihood.',
+                ])
+                ->push([
+                    'status' => 'pending_review',
+                    'spam_score' => 0.05,
+                    'reason' => null,
+                ]),
+        ]);
+
+        $viewer = User::factory()->create(['role' => 'viewer']);
+        $stream = $this->stream($viewer);
+
+        $this->actingAs($viewer)
+            ->withHeader('Idempotency-Key', 'ai-high-score')
+            ->postJson(route('streams.comments.store', $stream), ['body' => 'High score comment'])
+            ->assertCreated()
+            ->assertJsonPath('comment.status', 'pending_review');
+
+        $this->withHeader('Idempotency-Key', 'ai-low-score')
+            ->postJson(route('streams.comments.store', $stream), ['body' => 'Low score comment'])
+            ->assertCreated()
+            ->assertJsonPath('comment.status', 'published');
+
+        $this->assertDatabaseHas('comments', [
+            'idempotency_key' => 'ai-high-score',
+            'status' => 'pending_review',
+            'moderation_source' => 'ai',
+        ]);
+        $this->assertDatabaseHas('comments', [
+            'idempotency_key' => 'ai-low-score',
+            'status' => 'published',
+            'moderation_source' => 'ai',
+        ]);
+        $this->assertDatabaseMissing('comments', [
+            'idempotency_key' => 'ai-high-score',
+            'status' => 'hidden',
         ]);
     }
 
@@ -514,6 +684,12 @@ class CorePlatformTest extends TestCase
             'external_author_name' => 'Partner site',
             'moderation_source' => 'ai',
         ]);
+        $comment = Comment::where('idempotency_key', 'external-key-1')->firstOrFail();
+        $this->assertDatabaseCount('moderation_logs', 1);
+        $this->assertDatabaseHas('moderation_logs', [
+            'comment_id' => $comment->id,
+            'action' => 'ai_moderate',
+        ]);
     }
 
     public function test_external_api_rejects_missing_or_inactive_api_keys(): void
@@ -572,6 +748,12 @@ class CorePlatformTest extends TestCase
             'idempotency_key' => 'external-timeout-retry',
             'status' => 'pending_review',
             'moderation_source' => 'fallback_pending',
+        ]);
+        $comment = Comment::where('idempotency_key', 'external-timeout-retry')->firstOrFail();
+        $this->assertDatabaseCount('moderation_logs', 1);
+        $this->assertDatabaseHas('moderation_logs', [
+            'comment_id' => $comment->id,
+            'action' => 'fallback_pending',
         ]);
     }
 
@@ -725,8 +907,8 @@ class CorePlatformTest extends TestCase
                 $spamScore = $isSpam ? 0.92 : 0.05;
 
                 return Http::response([
-                    'status' => $spamScore >= $request['threshold'] ? 'pending_review' : 'published',
                     'spam_score' => $spamScore,
+                    'label' => $isSpam ? 'spam' : 'normal',
                     'reason' => $isSpam ? 'Mock moderation detected a spam pattern.' : null,
                 ], 200);
             },
