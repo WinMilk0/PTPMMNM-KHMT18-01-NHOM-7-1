@@ -24,10 +24,13 @@ credentials and keep `.env` out of source control.
    ```
 
 3. Edit `.env` with the provider's host, database, username, password, and
-   `DB_SSLMODE=require`. Keep `AI_SERVICE_URL=http://127.0.0.1:8001` for the
-   local FastAPI service. The template selects `MODERATION_DRIVER=mock`, so
-   the core can be demonstrated without FastAPI; set it to `http` to use the
-   real service.
+   `DB_SSLMODE=require`. For Neon, set `DB_URL` to the connection URL supplied
+   as `DATABASE_URL` by Neon CLI. The CLI writes that value to the repository
+   root's `.env.local`, while Laravel reads `apps/web-php/.env`; keep both files
+   private and never commit or print the connection URL. Keep
+   `AI_SERVICE_URL=http://127.0.0.1:8001` for the local FastAPI service. The
+   template selects `MODERATION_DRIVER=mock`, so the core can be demonstrated
+   without FastAPI; set it to `http` to use the real service.
 4. Install dependencies, generate the app key, run the schema and sample data:
 
    ```powershell
