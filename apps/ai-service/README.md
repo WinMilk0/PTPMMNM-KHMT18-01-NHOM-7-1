@@ -26,6 +26,13 @@ recent-hash, and repeated-text rules. If Ollama is stopped or its model is
 missing, moderation returns an error so Laravel can fail closed to
 `pending_review`.
 
+The API returns analysis only. `label` is `normal` below score `0.30`,
+`review` from `0.30` to below `0.60`, and `spam` at `0.60` or higher. These
+labels are independent of each room's threshold; Laravel applies that threshold
+to `spam_score` and chooses the persisted comment status. The legacy request
+field `threshold` is accepted for compatibility but does not affect the AI
+response.
+
 Optional environment variables:
 
 ```powershell
@@ -75,17 +82,37 @@ Return HTTP 200 with:
 
 ```json
 {
-  "status": "published",
   "spam_score": 0.08,
+  "label": "normal",
   "reason": null
 }
 ```
 
-`status` must be `published` or `pending_review`, `spam_score` must be between
-0 and 1, and `reason` is nullable. The Laravel client timeout is configured
-with `AI_SERVICE_TIMEOUT` (seconds; default 3). On timeout, transport failure,
-or invalid response, Laravel fails closed and records
+`spam_score` must be between 0 and 1; `label` is `normal`, `spam`, or `review`;
+`reason` is nullable. The Laravel client timeout is configured with
+`AI_SERVICE_TIMEOUT` (seconds; default 60). On timeout, transport failure, or
+invalid response, Laravel fails closed and records
 `pending_review`/`fallback_pending`.
+
+## Tests
+
+Run the FastAPI input-boundary and scoring tests with:
+
+```powershell
+python -m unittest discover -s tests -v
+```
+
+The PHP fake-response contract test runs with the regular Laravel suite. To run
+the optional live PHP-to-FastAPI-to-Ollama check, start Ollama and FastAPI,
+then run from `apps/web-php`:
+
+```powershell
+$env:RUN_AI_SERVICE_INTEGRATION_TESTS = "1"
+php artisan test --filter=FastApiIntegrationTest
+```
+
+The live integration test is skipped unless explicitly enabled; it requires
+the configured local services to be reachable.
 
 See [`../../docs/CONTRACT.md`](../../docs/CONTRACT.md) for shared table,
 status, and external API contracts.

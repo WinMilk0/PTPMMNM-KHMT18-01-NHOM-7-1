@@ -10,7 +10,7 @@ from typing import List, Literal, Optional
 
 from fastapi import FastAPI, Header, HTTPException
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 
 app = FastAPI(title="Local AI Spam Moderation Service", version="1.0")
@@ -20,6 +20,8 @@ WORD_PATTERN = re.compile(r"[a-z0-9]+", re.IGNORECASE)
 OLLAMA_URL = os.getenv("OLLAMA_URL", "http://127.0.0.1:11434").rstrip("/")
 OLLAMA_MODEL = os.getenv("OLLAMA_MODEL", "qwen2.5:3b")
 OLLAMA_TIMEOUT_SECONDS = float(os.getenv("OLLAMA_TIMEOUT_SECONDS", "45"))
+REVIEW_LABEL_MIN_SCORE = 0.30
+SPAM_LABEL_MIN_SCORE = 0.60
 
 SPAM_WEIGHTS = {
     "free money": 0.50,
@@ -36,17 +38,29 @@ SPAM_WEIGHTS = {
 
 
 class ModerateRequest(BaseModel):
-    comment_id: int
-    stream_id: int
-    author_id: Optional[int] = None
+    comment_id: int = Field(gt=0)
+    stream_id: int = Field(gt=0)
+    author_id: Optional[int] = Field(default=None, gt=0)
     text: str = Field(min_length=1)
-    threshold: float = Field(default=0.6, ge=0, le=1)
+    threshold: float = Field(
+        default=0.6,
+        ge=0,
+        le=1,
+        description="Legacy context only; Laravel applies this threshold to the returned score.",
+    )
     recent_hashes: List[str] = Field(default_factory=list)
+
+    @field_validator("text")
+    @classmethod
+    def reject_blank_text(cls, text: str) -> str:
+        if not text.strip():
+            raise ValueError("Comment text must contain non-whitespace characters.")
+        return text
 
 
 class ModerateResponse(BaseModel):
-    status: Literal["published", "pending_review"]
     spam_score: float = Field(ge=0, le=1)
+    label: Literal["normal", "spam", "review"]
     reason: Optional[str] = None
 
 
@@ -190,9 +204,15 @@ def score_comment(payload: ModerateRequest, model_result: LocalModelResult) -> M
         reasons.append(model_result.reason)
 
     score = round(min(max(score, 0.0), 1.0), 3)
-    status = "pending_review" if score >= payload.threshold else "published"
+    if score >= SPAM_LABEL_MIN_SCORE:
+        label = "spam"
+    elif score >= REVIEW_LABEL_MIN_SCORE:
+        label = "review"
+    else:
+        label = "normal"
+
     reason = " ".join(dict.fromkeys(reasons)) if reasons else None
-    return ModerateResponse(status=status, spam_score=score, reason=reason)
+    return ModerateResponse(spam_score=score, label=label, reason=reason)
 
 
 def simulated_error(header_mode: Optional[str]) -> Optional[str]:
@@ -247,7 +267,11 @@ def moderate(
     if mode == "invalid_response":
         return JSONResponse(
             status_code=200,
-            content={"status": "not_a_valid_status", "spam_score": 2.5, "reason": "Simulated invalid response"},
+            content={
+                "spam_score": 2.5,
+                "label": "not_a_valid_label",
+                "reason": "Simulated invalid response",
+            },
         )
 
     model_result = analyze_with_local_model(payload.text)
