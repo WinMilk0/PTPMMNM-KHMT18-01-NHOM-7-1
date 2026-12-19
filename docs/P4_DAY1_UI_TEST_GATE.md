@@ -19,7 +19,7 @@ Các bảng lõi `users`, `streams`, `comments`, `moderation_logs`, `api_clients
 | Hạng mục | Laravel / Neon hiện có | Tên hoặc yêu cầu đầu vào | Đánh giá P4 |
 |---|---|---|---|
 | Vai trò | `users.role`: `viewer`, `streamer`, `moderator`, `admin`; default `viewer`; có check constraint. | Bốn role như yêu cầu. | **READY** — dùng đúng tên hiện hành. |
-| Phòng | `streams.owner_id`, `title`, `description`, `stream_source_url`, `is_live`, `spam_threshold NUMERIC(3,2)` default `0.60`, giới hạn 0–1. | `owner_id`, URL video, trạng thái live và ngưỡng theo phòng. | **READY** — đủ dữ liệu cho UI và test slider (slider chưa triển khai ở phạm vi P4 này). |
+| Phòng | `streams.owner_id`, `title`, `description`, `stream_source_url`, `is_live`, `spam_threshold NUMERIC(3,2)` default `0.60`, giới hạn 0–1. | `owner_id`, URL video, trạng thái live và ngưỡng theo phòng. | **READY** — có trường số ngưỡng trong form tạo/sửa phòng; chưa có slider dạng range. |
 | Bình luận | `comments.stream_id`, nullable `user_id`, nullable `external_author_name`, `body`, `status VARCHAR(20)`, nullable `spam_score NUMERIC(4,3)`, `moderation_source`, unique `idempotency_key`, timestamps; có index `(stream_id,status,created_at)`. | Dự kiến `approved`, `pending_review`, `hidden`, `rejected`. | **NEED_CONFIRM** — core chỉ cho phép `published`, `pending_review`, `hidden`; DB check constraint từ chối `approved` và `rejected`. |
 | Tên trạng thái UI | Feed/controller/API dùng `published`; hành động duyệt chuyển comment sang `published`. | UI mô tả “approved/đã duyệt”. | **NEED_CONFIRM** — đề xuất chỉ hiển thị nhãn “Đã duyệt” nhưng giữ giá trị lưu/API là `published`. Xác nhận với P1/P3 trước khi viết assertion dùng `approved`. |
 | Từ chối | Không có trạng thái `rejected` trong migration, DB constraint, bộ lọc hay route moderation; hiện có `approve`, `hide`, `restore`. | Có trạng thái `rejected`, thao tác từ chối. | **BLOCKED** nếu Ngày 1 yêu cầu bắt buộc từ chối: cần P1/P3 chốt có thêm status/action/migration hay không. Không giả lập như thể backend đã hỗ trợ. |
@@ -113,6 +113,39 @@ Fixture ở [`../datasets/p4_moderation_fixtures.json`](../datasets/p4_moderatio
 - Kiểm tra quyền theo role, XSS escaped, pending riêng người gửi, moderation history và cursor polling.
 
 **Nguyên tắc assertion:** status kiểm thử backend dùng `published`, `pending_review`, `hidden`; không assert `approved`/`rejected` cho tới khi schema/API được chốt. Các nhãn dữ liệu `normal`, `spam`, `review` là nhãn đánh giá dataset, không phải giá trị cột `comments.status`.
+
+## 5.1. Đo FN/FP và trạng thái triển khai ngưỡng
+
+Đã chạy `apps/ai-service/main.py` trên `datasets/p4_moderation_fixtures.json`
+(schema_version 1), tính `pending_review` là dự đoán spam. Chỉ tính các mẫu có
+`expected_label` là `normal` hoặc `spam`; hai mẫu `review` được loại khỏi
+confusion matrix vì chưa có nhãn nhị phân xác nhận.
+
+| Ngưỡng | Mẫu được tính | FN | FP | Kết quả |
+|---:|---:|---:|---:|---|
+| `0.60` | 8 | 2 | 0 | `spam-seeding` và `spam-scam` bị bỏ lọt; không có mẫu normal bị đưa vào review. |
+| `0.20` | 8 | 2 | 1 | Không giảm FN; `normal-single-link` thành FP. |
+| `0.21` đến `0.75` | 8 | 2 | 0 | Cùng kết quả với ngưỡng `0.60`; đổi ngưỡng trong khoảng này không cải thiện phân loại. |
+| `0.76` | 8 | 3 | 0 | `spam-multiple-links` cũng bị bỏ lọt. |
+
+**Quyết định:** giữ ngưỡng hiện hành `0.60` theo phòng; đây là ngưỡng tạm
+được kiểm tra trên fixture, chưa phải hiệu chuẩn/chốt production. Không hạ
+ngưỡng: các FN seeding/lừa đảo có score `0.05`, trong khi hạ ngưỡng đến `0.20`
+đã làm link hợp lệ thành FP mà vẫn không bắt được hai FN. Cần tập comment thực
+tế đã được moderator gán nhãn (kèm version dataset) trước khi chốt hiệu chuẩn;
+fixture hiện tại không đại diện cho FN/FP production.
+
+**Hàng chờ:** là comment được lưu trong DB (`comments.status` là
+`pending_review`/`hidden`), không phải tác vụ moderation trong async worker.
+`CommentController::store` gọi `CommentModerationService::moderate` ngay trong
+request; cấu hình queue mặc định `database` và bảng `jobs` có sẵn nhưng luồng
+này không dispatch job.
+
+**Điều khiển ngưỡng / release:** vào Tạo phòng hoặc Cài đặt phòng để chỉnh
+ngưỡng (`apps/web-php/resources/views/streams/form.blade.php`, input
+`#spam_threshold`, loại `number` — không phải slider). Code hiện có trong
+workspace; chưa có bằng chứng deployment nên trạng thái release production
+chưa xác nhận.
 
 ## 6. Dependency gate cuối Ngày 1
 
